@@ -35,9 +35,7 @@ class Noise {
       }
       
       bool eof=false;
-      int line=0;
       while(!eof) {
-        line++;
         trace.getline(buffer,size);
 
         if(buffer[0] == '#') continue;
@@ -170,8 +168,7 @@ class Noise {
       //if (noise > 100000) std::cout << "injected " << noise << " ns noise in " << endtime-starttime << "ns\n";
       if (p<=max_report) injected_noise[r] += noise;
     }
-   
-    assert(noise >= 0); 
+
     return noise;
   }
 };

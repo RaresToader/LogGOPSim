@@ -1,15 +1,18 @@
 #pragma once
 
 #include "Noise.hpp"
-#include "goalx/GoalxParser.hpp"
 #include "goalx/GoalxRequirements.hpp"
 #include "goalx/GoalxSerializedGraph.hpp"
 #include "goalx/decoders/GoalxGenericDecoder.hpp"
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 
 #define STRICT_ORDER // this is needed to keep order between Send/Recv and LocalOps in NBC case :-/
+#ifndef HASH_MATCH  // -DHASH_MATCH: match messages with a hash map instead of lists
 #define LIST_MATCH   // enables debugging the queues (check if empty)
+#endif
 #define HOSTSYNC     // this is experimental to count synchronization times induced by message
                      // transmissions
 #define GOALX_FIELD_SPEC(Node, member, name, flags)                                                \
@@ -44,7 +47,7 @@ struct goalx::NodeSpec<SimulatorNodeProperties> {
 using MyDecoder = goalx::GenericDecoder<SimulatorNodeProperties>;
 
 // TODO: Because of extending from the base class, fields are no longer ordered by size.
-struct SimulatorNode : goalx::SerializedGraph<MyDecoder>::IdentifiableNode {
+struct SimulatorNode : goalx::IdentifiableNode<SimulatorNodeProperties> {
     btime_t time;
     btime_t starttime;
 #ifdef HOSTSYNC
@@ -55,7 +58,7 @@ struct SimulatorNode : goalx::SerializedGraph<MyDecoder>::IdentifiableNode {
                   elements in the queue, it is increased for every new element, not for
                   re-insertions! Needed for correctness. */
 #endif
-    uint32_t handle; // handle for network layer :-/} int main(int argc, char** argv) {
+    uint32_t handle; // handle for network layer :-/
 };
 
 struct gnp_op_comp_func {

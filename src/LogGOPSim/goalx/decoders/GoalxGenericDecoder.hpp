@@ -31,22 +31,23 @@ class GenericDecoder {
 
   public:
     using node_type = NodeProperties;
-    static constexpr const char* name = "GenericDecoder";
+    const char* name() const { return "generic"; }
 
     /* The decoder or the error when the schema doesn't provide what NodeProperties + graph need. */
     static std::expected<GenericDecoder, std::string> create(const Schema& schema);
 
     /* Writes every property of NodeProperties: an absent optional field writes its default (0). */
-    void read_node(const std::byte* rec, NodeProperties& node) const;
+    void read_node(const std::byte* rec, std::uint32_t rank, std::uint32_t idx,
+                   NodeProperties& node) const;
 
     /* The node's initial number of dependencies. */
-    std::uint32_t depcnt(const std::byte* rec) const;
+    std::uint32_t depcnt(const std::byte* rec, std::uint32_t rank, std::uint32_t idx) const;
 
     /* The nodes waiting for this one to finish. */
-    EdgeRange done_edges(const std::byte* rec) const;
+    EdgeRange done_edges(const std::byte* rec, std::uint32_t rank, std::uint32_t idx) const;
 
     /* The nodes waiting for this one to start. */
-    EdgeRange start_edges(const std::byte* rec) const;
+    EdgeRange start_edges(const std::byte* rec, std::uint32_t rank, std::uint32_t idx) const;
 
   private:
     struct Slot {
@@ -80,7 +81,7 @@ GenericDecoder<NodeProperties>::create(const Schema& schema) {
             Slot{f ? Accessor(f, schema.record_bytes) : Accessor(), spec.offset, spec.size};
         const std::string name = std::string("'") + spec.name + std::string("'");
         if (f == nullptr) {
-            if (!(spec.flags & optional)) fail("Schema has no " + name + " field");
+            if (!(spec.flags & optional)) fail("schema has no " + name + " field");
         } else if (f->width > 8 * spec.size) {
             fail(name + " is " + std::to_string(f->width) + " bits wide, its member holds " +
                  std::to_string(8 * spec.size));
@@ -97,7 +98,7 @@ GenericDecoder<NodeProperties>::create(const Schema& schema) {
             if (needed) fail("schema has no " + name + " field");
             return;
         }
-        if (f->width > 32) fail(name + " is at most 32 are supported");
+        if (f->width > 32) fail(name + " is " + std::to_string(f->width) + " bits wide, at most 32 are supported");
         out = Accessor(f, schema.record_bytes);
     };
     structural(FK_DEPCNT, d.depcnt_, true);
@@ -111,24 +112,28 @@ GenericDecoder<NodeProperties>::create(const Schema& schema) {
 }
 
 template <typename NodeProperties>
-void GenericDecoder<NodeProperties>::read_node(const std::byte* rec, NodeProperties& node) const {
+void GenericDecoder<NodeProperties>::read_node(const std::byte* rec, std::uint32_t, std::uint32_t,
+                                               NodeProperties& node) const {
     auto* out = reinterpret_cast<std::byte*>(&node);
     for (const Slot& s : slots_) store(out + s.offset, s.size, s.field.get(chars(rec)));
 }
 
 template <typename NodeProperties>
-std::uint32_t GenericDecoder<NodeProperties>::depcnt(const std::byte* rec) const {
+std::uint32_t GenericDecoder<NodeProperties>::depcnt(const std::byte* rec, std::uint32_t,
+                                                     std::uint32_t) const {
     return static_cast<std::uint32_t>(depcnt_.get_simple<false>(chars(rec)));
 }
 
 template <typename NodeProperties>
-EdgeRange GenericDecoder<NodeProperties>::done_edges(const std::byte* rec) const {
+EdgeRange GenericDecoder<NodeProperties>::done_edges(const std::byte* rec, std::uint32_t,
+                                                     std::uint32_t) const {
     return {static_cast<std::uint32_t>(ndep_.get_simple<false>(chars(rec))),
             static_cast<std::uint32_t>(depix_.get_simple<false>(chars(rec)))};
 }
 
 template <typename NodeProperties>
-EdgeRange GenericDecoder<NodeProperties>::start_edges(const std::byte* rec) const {
+EdgeRange GenericDecoder<NodeProperties>::start_edges(const std::byte* rec, std::uint32_t,
+                                                      std::uint32_t) const {
     const char* r = chars(rec);
     std::uint32_t first =
         sdepix_.present
