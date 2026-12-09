@@ -30,10 +30,14 @@ BINARY= LogGOPSim
 CXX23= -std=c++2b -I.
 GOALX_HEADERS= goalx/*.hpp goalx/decoders/*.hpp
 
-all: $(BINARY) LogGOPSim-classic txt2bin goalx-convert
+all: $(BINARY) LogGOPSim-profile LogGOPSim-classic txt2bin goalx-convert
 
 $(BINARY): goalx/GoalxLogGOPSim.cpp $(GOALX_HEADERS) $(HLPR_OBJECTS) *.hpp *.h build_info.h $(OPT_STAMP)
 	$(CXX) $(CXXFLAGS) $(CXX23) goalx/GoalxLogGOPSim.cpp $(HLPR_OBJECTS) -o $(BINARY) $(LDFLAGS) $(LDLIBS)
+
+# LogGOPSim-profile: the same simulator with per-stage timers and op counters (goalx/GoalxProfile.hpp)
+LogGOPSim-profile: goalx/GoalxLogGOPSim.cpp $(GOALX_HEADERS) $(HLPR_OBJECTS) *.hpp *.h build_info.h $(OPT_STAMP)
+	$(CXX) $(CXXFLAGS) $(CXX23) -DGOALX_PROFILE goalx/GoalxLogGOPSim.cpp $(HLPR_OBJECTS) -o LogGOPSim-profile $(LDFLAGS) $(LDLIBS)
 
 LogGOPSim-classic: $(ALL_OBJECTS) $(OPT_STAMP)
 	$(CXX) $(CXXFLAGS) $(ALL_OBJECTS) -o LogGOPSim-classic $(LDFLAGS) $(LDLIBS)
