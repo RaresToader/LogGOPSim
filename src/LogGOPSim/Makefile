@@ -24,10 +24,19 @@ HLPR_OBJECTS= loggopsim_cmdline.o
 ALL_OBJECTS= $(LOGGOPSIM_OBJECTS) $(HLPR_OBJECTS)
 BINARY= LogGOPSim
 
-all: $(BINARY) txt2bin goalx-convert
+# LogGOPSim: the simulator on the goalx/ reader (C++23 subset that GCC 12 has; appended after
+# CXXFLAGS so that builds overriding CXXFLAGS with -std=c++11, e.g. on Euler, still work).
+# LogGOPSim-classic: the C++11 simulator (LogGOPSim.cpp, Parser.hpp), kept for comparison.
+CXX23= -std=c++2b -I.
+GOALX_HEADERS= goalx/*.hpp goalx/decoders/*.hpp
 
-$(BINARY): $(ALL_OBJECTS) $(OPT_STAMP)
-	$(CXX) $(CXXFLAGS) $(ALL_OBJECTS) -o $(BINARY) $(LDFLAGS) $(LDLIBS)
+all: $(BINARY) LogGOPSim-classic txt2bin goalx-convert
+
+$(BINARY): goalx/GoalxLogGOPSim.cpp $(GOALX_HEADERS) $(HLPR_OBJECTS) *.hpp *.h build_info.h $(OPT_STAMP)
+	$(CXX) $(CXXFLAGS) $(CXX23) goalx/GoalxLogGOPSim.cpp $(HLPR_OBJECTS) -o $(BINARY) $(LDFLAGS) $(LDLIBS)
+
+LogGOPSim-classic: $(ALL_OBJECTS) $(OPT_STAMP)
+	$(CXX) $(CXXFLAGS) $(ALL_OBJECTS) -o LogGOPSim-classic $(LDFLAGS) $(LDLIBS)
 
 # commit and flags baked into LogGOPSim for --emit-results; build_info.h changes only when they do
 build_info.h: FORCE
@@ -76,7 +85,7 @@ txt2bin_cmdline.h: txt2bin_cmdline.ggo
 clean:
 	rm -f $(AUTOGEN_SRC)
 	rm -f $(ALL_OBJECTS)
-	rm -f $(BINARY)
+	rm -f $(BINARY) LogGOPSim-classic
 	rm -f txt2bin.cpp txt2bin bin2txt bin2dot simtest liblegacy_plugin.so goalx-convert
 	rm -f cmdline_txt2bin.* .opt-* build_info.h build_info.h.tmp
 

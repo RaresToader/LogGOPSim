@@ -19,15 +19,22 @@ find_re2c()
 find_package(Graphviz REQUIRED)
 include_directories(${GRAPHVIZ_INCLUDE_DIRS})
 add_gengetopt_files(LogGOPSim/loggopsim_cmdline)
-add_executable(LogGOPSim LogGOPSim/loggopsim_cmdline.c LogGOPSim/LogGOPSim.cpp)
+# LogGOPSim: the simulator on the goalx/ reader (C++23 as far as GCC 12 has it; needs CMake >= 3.20);
+# LogGOPSim-classic: the C++11 simulator, kept for comparison
+add_executable(LogGOPSim LogGOPSim/loggopsim_cmdline.c LogGOPSim/goalx/GoalxLogGOPSim.cpp)
+set_target_properties(LogGOPSim PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
+target_include_directories(LogGOPSim PRIVATE ${PROJECT_SOURCE_DIR}/LogGOPSim)
+add_executable(LogGOPSim-classic LogGOPSim/loggopsim_cmdline.c LogGOPSim/LogGOPSim.cpp)
 # commit baked into LogGOPSim for --emit-results (read when CMake configures; "unknown" without git)
 execute_process(COMMAND git describe --always --dirty --abbrev=7 WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
                 OUTPUT_VARIABLE GOALX_GIT_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 if(NOT GOALX_GIT_COMMIT)
   set(GOALX_GIT_COMMIT unknown)
 endif()
-target_compile_definitions(LogGOPSim PRIVATE GOALX_BUILD_COMMIT="${GOALX_GIT_COMMIT}" GOALX_BUILD_FLAGS="${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
-target_link_libraries(LogGOPSim ${GRAPHVIZ_CGRAPH_LIBRARY})
+foreach(sim LogGOPSim LogGOPSim-classic)
+  target_compile_definitions(${sim} PRIVATE GOALX_BUILD_COMMIT="${GOALX_GIT_COMMIT}" GOALX_BUILD_FLAGS="${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
+  target_link_libraries(${sim} ${GRAPHVIZ_CGRAPH_LIBRARY} ${CMAKE_DL_LIBS})
+endforeach()
 
 # build txt2bin
 add_gengetopt_files(LogGOPSim/txt2bin_cmdline)
@@ -90,7 +97,6 @@ add_test(NAME loggopsim_schedgen2_bcast COMMAND LogGOPSim -f schedule.bin)
 add_library(legacy_plugin MODULE ${PROJECT_SOURCE_DIR}/../examples/decoder_plugin/legacy_plugin.c)
 target_include_directories(legacy_plugin PRIVATE ${PROJECT_SOURCE_DIR}/LogGOPSim)
 set_target_properties(legacy_plugin PROPERTIES PREFIX "lib" SUFFIX ".so" OUTPUT_NAME legacy_plugin)
-target_link_libraries(LogGOPSim ${CMAKE_DL_LIBS})
 
 # test the self-describing GOALX format: legacy and GOALX must simulate identically
 set(GOALX_TESTS ${PROJECT_SOURCE_DIR}/../tests)

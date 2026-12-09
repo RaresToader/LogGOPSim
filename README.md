@@ -40,6 +40,18 @@ This project uses cmake as its build tool:
  make
 ```
 
+Simulator binaries
+==================
+
+| binary | source | reads |
+|---|---|---|
+| `LogGOPSim` | `src/LogGOPSim/goalx/` (C++23 subset: GCC >= 12 or a recent clang) | GOALX 1.1 and legacy traces |
+| `LogGOPSim-classic` | `src/LogGOPSim/LogGOPSim.cpp` (C++11) | the same; same options and output |
+
+`--decoder`: `auto` (fixed for legacy, interp for GOALX), `interp`, `interp-generic`, `fixed`, `free`,
+`plugin:<path.so>`, and `generic` (the C++ template decoder, `LogGOPSim` only).
+Without CMake: `make -C src/LogGOPSim` builds both.
+
 Simple usage example
 ====================
 

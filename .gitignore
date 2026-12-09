@@ -15,3 +15,4 @@ src/LogGOPSim/build_info.h*
 
 .vscode/
 build/
+src/LogGOPSim/LogGOPSim-classic
