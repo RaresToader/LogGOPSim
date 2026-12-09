@@ -9,6 +9,7 @@
 #include "goalx/GoalxFileManager.hpp"
 #include "goalx/GoalxFormat.hpp"
 #include "goalx/GoalxParser.hpp"
+#include "goalx/GoalxProfile.hpp"
 #include "goalx/SimulatorNodeProperties.hpp"
 #include "goalx/decoders/GoalxGenericDecoder.hpp"
 #include "goalx/decoders/GoalxTableDecoder.hpp"
@@ -110,6 +111,63 @@ void enqueue(ruq_t& q, const ruqelem_t& e) {
 #else
     q[std::make_pair(e.tag, e.src)].push(e);
 #endif
+}
+
+/* ---- profiling wrappers (GoalxProfile.hpp): plain calls unless built with -DGOALX_PROFILE ---- */
+namespace prof = goalx::prof;
+
+/* match() on the unexpected (uq) or posted (rq) queue of rank */
+MATCH_INLINE int match_p(const Node& elem, ruq_t& q, ruqelem_t& ret, bool print, bool unexpected, uint32_t rank) {
+    prof::Scope s(prof::MATCH);
+    const int r = match(elem, q, ret, print);
+    prof::count(prof::MATCH_CALLS);
+#ifdef LIST_MATCH
+    prof::count(prof::MATCH_ATTEMPTS, r >= 0 ? r : prof::queue_len(unexpected, rank));
+#else
+    prof::count(prof::MATCH_ATTEMPTS);
+#endif
+    if (r >= 0) prof::queue_len(unexpected, rank, -1);
+    return r;
+}
+
+inline void enqueue_p(ruq_t& q, const ruqelem_t& e, bool unexpected, uint32_t rank) {
+    prof::Scope s(prof::MATCH);
+    enqueue(q, e);
+    prof::queue_len(unexpected, rank, +1);
+}
+
+template <class Q> inline typename Q::value_type pop_p(Q& q) {
+    prof::Scope s(prof::QUEUE);
+    typename Q::value_type e = q.top();
+    q.pop();
+    prof::count(prof::QUEUE_POP);
+    return e;
+}
+
+template <class Q, class T> inline void push_p(Q& q, const T& e) {
+    prof::Scope s(prof::QUEUE);
+    q.push(e);
+    prof::count(prof::QUEUE_PUSH);
+    prof::max(prof::MAX_AQ, q.size());
+}
+
+/* parser calls: decoding plus dependency bookkeeping */
+template <class P> inline void started_p(P& parser, uint32_t rank, uint32_t offset) {
+    prof::Scope s(prof::PARSER);
+    parser.MarkNodeAsStarted(rank, offset);
+    prof::count(prof::PARSER_CALLS);
+}
+template <class P> inline void done_p(P& parser, uint32_t rank, uint32_t offset) {
+    prof::Scope s(prof::PARSER);
+    parser.MarkNodeAsDone(rank, offset);
+    prof::count(prof::PARSER_CALLS);
+}
+template <class P, class V> inline void executable_p(P& parser, V& free_ops, uint32_t rank) {
+    prof::Scope s(prof::PARSER);
+    const std::size_t before = free_ops.size();
+    parser.GetExecutableNodes(free_ops, rank);
+    prof::count(prof::PARSER_CALLS);
+    prof::count(prof::NODES_DECODED, free_ops.size() - before);
 }
 
 /* seconds spent in each load phase (TIMING line, --emit-results) */
@@ -310,6 +368,7 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
     goalx::Parser<D> parser{t.fm, decoder};
     timing.counters_s = since(t_counters);
     const double load_s = since(timing.start);
+    prof::snapshot_memory(false);
 
     const int o = args_info.LogGOPS_o_arg;
     const int O = args_info.LogGOPS_O_arg;
@@ -320,6 +379,7 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
     const uint32_t S = args_info.LogGOPS_S_arg;
 
     const uint32_t num_ranks = t.fm.num_ranks();
+    prof::init(num_ranks);
     const uint32_t ncpus = t.max_cpu + 1;
     const uint32_t nnics = t.max_nic + 1;
 
@@ -361,12 +421,13 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
 #endif
 
     const auto tsim = Clock::now();
+    prof::loop_begin();
 
     // every node is an event; every message adds one (--progress)
     uint64_t num_events = parser.num_nodes();
     std::vector<Node> free_ops;
     for (uint32_t rank = 0; rank < num_ranks; rank++) {
-        parser.GetExecutableNodes(free_ops, rank);
+        executable_p(parser, free_ops, rank);
         std::sort(free_ops.begin(), free_ops.end(), gnp_op_comp_func());
         for (Node& node : free_ops) {
             node.time = 0;
@@ -391,7 +452,7 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
                 goalx::println("not implemented!");
             }
 
-            active_queue.push(node);
+            push_p(active_queue, node);
         }
         free_ops.clear();
     }
@@ -402,8 +463,7 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
     uint32_t lastperc = 0;
 
     while (!active_queue.empty()) {
-        Node elem = active_queue.top();
-        active_queue.pop();
+        Node elem = pop_p(active_queue);
         check_hosts.clear();
 
         // the BIG switch on element type that we just found
@@ -417,15 +477,15 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
                 btime_t noise = osnoise.get_noise(elem.rank, elem.time, elem.time + elem.size);
                 nexto[elem.rank][elem.cpu] = elem.time + elem.size + noise;
                 // satisfy irequires and requires
-                parser.MarkNodeAsStarted(elem.rank, elem.offset);
-                parser.MarkNodeAsDone(elem.rank, elem.offset);
+                started_p(parser, elem.rank, elem.offset);
+                done_p(parser, elem.rank, elem.offset);
                 check_hosts.push_back(elem.rank);
                 // add to timeline
                 tlviz.add_loclop(elem.rank, elem.time, elem.time + elem.size, elem.cpu);
             } else {
                 if (print) goalx::println("-- locop local o not available -- reinserting");
                 elem.time = nexto[elem.rank][elem.cpu];
-                active_queue.push(elem);
+                push_p(active_queue, elem);
             }
         } break;
 
@@ -437,7 +497,7 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
             if (std::max(nexto[elem.rank][elem.cpu], nextgs[elem.rank][elem.nic]) <=
                 elem.time) { // local o,g available!
                 if (print) goalx::println("-- satisfy local irequires");
-                parser.MarkNodeAsStarted(elem.rank, elem.offset);
+                started_p(parser, elem.rank, elem.offset);
                 check_hosts.push_back(elem.rank);
 
                 // check if OS Noise occurred
@@ -470,14 +530,14 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
                 if (print)
                     goalx::println("-- [{}] send inserting msg to {}, t: {}", send.rank, elem.rank,
                             elem.time);
-                active_queue.push(elem);
+                push_p(active_queue, elem);
 
                 if (elem.size <= S) { // eager message
                     if (print)
                         goalx::println("-- [{}] eager -- satisfy local requires at t: {}", send.rank,
                                 elem.starttime + o);
                     // satisfy local requires
-                    parser.MarkNodeAsDone(send.rank, send.offset);
+                    done_p(parser, send.rank, send.offset);
                 } else {
                     if (print)
                         goalx::println("-- [{}] start rendezvous message to: {} (offset: {})", send.rank,
@@ -486,7 +546,7 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
             } else { // local o,g unavailable - retry later
                 if (print) goalx::println("-- send local o,g not available -- reinserting");
                 elem.time = std::max(nexto[elem.rank][elem.cpu], nextgs[elem.rank][elem.nic]);
-                active_queue.push(elem);
+                push_p(active_queue, elem);
             }
         } break;
 
@@ -495,7 +555,7 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
                 goalx::println("[{}] found recv from {} - t: {} (CPU: {})", elem.rank, elem.peer,
                         elem.time, elem.cpu);
 
-            parser.MarkNodeAsStarted(elem.rank, elem.offset);
+            started_p(parser, elem.rank, elem.offset);
             check_hosts.push_back(elem.rank);
             if (print) goalx::println("-- satisfy local irequires");
 
@@ -507,7 +567,7 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
 
             ruqelem_t matched_elem;
             // NUMBER of elements that were searched during message matching
-            const int match_attempts = match(elem, uq[elem.rank], matched_elem, print);
+            const int match_attempts = match_p(elem, uq[elem.rank], matched_elem, print, true, elem.rank);
             if (match_attempts >= 0) { // found it in local UQ
                 if (print) goalx::println("-- found in local UQ");
                 if (args_info.qstat_given) {
@@ -518,7 +578,7 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
 
                 if (elem.size > S) { // rendezvous - free remote request
                     // satisfy remote requires
-                    parser.MarkNodeAsDone(
+                    done_p(parser, 
                         matched_elem.src,
                         matched_elem.offset); // this must be the offset of the remote packet!
                     check_hosts.push_back(matched_elem.src);
@@ -547,7 +607,7 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
                 tlviz.add_orecv(elem.rank, elem.time, elem.time + o, elem.cpu);
 
                 // satisfy local requires
-                parser.MarkNodeAsDone(elem.rank, elem.offset);
+                done_p(parser, elem.rank, elem.offset);
                 check_hosts.push_back(elem.rank);
                 if (print) goalx::println("-- satisfy local requires");
             } else { // not found in local UQ - add to RQ
@@ -562,7 +622,7 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
                 nelem.src = elem.peer;
                 nelem.tag = elem.tag;
                 nelem.offset = elem.offset;
-                enqueue(rq[elem.rank], nelem);
+                enqueue_p(rq[elem.rank], nelem, false, elem.rank);
             }
         } break;
 
@@ -597,7 +657,7 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
 
                 ruqelem_t matched_elem;
                 // NUMBER of elements that were searched during message matching
-                const int match_attempts = match(elem, rq[elem.rank], matched_elem, print);
+                const int match_attempts = match_p(elem, rq[elem.rank], matched_elem, print, false, elem.rank);
                 if (match_attempts >= 0) { // found it in RQ
                     if (args_info.qstat_given) {
                         // RECORD match queue statistics
@@ -609,7 +669,7 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
                     if (print) goalx::println("-- found in RQ");
                     if (elem.size > S) { // rendezvous - free remote request
                         // satisfy remote requires: the send node on the sender
-                        parser.MarkNodeAsDone(elem.peer, elem.offset);
+                        done_p(parser, elem.peer, elem.offset);
                         check_hosts.push_back(elem.peer);
                         // see the comment on the same manipulation in OP_RECV
                         if (nexto[elem.peer][elem.cpu] < elem.time)
@@ -631,7 +691,7 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
                         elem.time + o + noise + std::max((elem.size - 1) * O, (elem.size - 1) * G),
                         elem.cpu);
                     // satisfy local requires: the matched receive node on this rank
-                    parser.MarkNodeAsDone(elem.rank, matched_elem.offset);
+                    done_p(parser, elem.rank, matched_elem.offset);
                     check_hosts.push_back(elem.rank);
                 } else { // not in RQ
                     if (args_info.qstat_given) {
@@ -647,14 +707,14 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
                     nelem.tag = elem.tag;
                     nelem.offset = elem.offset;
                     nelem.starttime = elem.time; // when it was started
-                    enqueue(uq[elem.rank], nelem);
+                    enqueue_p(uq[elem.rank], nelem, true, elem.rank);
                 }
             } else {
                 elem.time =
                     std::max(std::max(nexto[elem.rank][elem.cpu], nextgr[elem.rank][elem.nic]),
                              earliestfinish);
                 if (print) goalx::println("-- msg o,g not available -- reinserting");
-                active_queue.push(elem);
+                push_p(active_queue, elem);
             }
         } break;
 
@@ -668,7 +728,7 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
         check_hosts.erase(std::unique(check_hosts.begin(), check_hosts.end()), check_hosts.end());
 
         for (uint32_t rank : check_hosts) {
-            parser.GetExecutableNodes(free_ops, rank);
+            executable_p(parser, free_ops, rank);
             // ensure that the free ops are ordered by type
             std::sort(free_ops.begin(), free_ops.end(), gnp_op_comp_func());
 
@@ -703,7 +763,7 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
                     goalx::println("not implemented!");
                 }
 
-                active_queue.push(node);
+                push_p(active_queue, node);
             }
             free_ops.clear();
         }
@@ -720,7 +780,9 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
 #endif
     }
 
+    prof::loop_end();
     const double sim_s = since(tsim);
+    prof::snapshot_memory(true);
 
 #ifndef STRICT_ORDER
     btime_t aqtime = 0;
@@ -737,6 +799,7 @@ int simulate(gengetopt_args_info& args_info, const TraceInfo& t, const D& decode
                 "decoder_init_s={:.6f} counters_s={:.6f} sim_s={:.6f} events={}",
                 decoder.name(), t.build, load_s, timing.header_s, timing.validate_s,
                 timing.decoder_init_s, timing.counters_s, sim_s, aqtime);
+        prof::print(sim_s, parser.num_nodes());
     }
     if (args_info.emit_results_given) {
         btime_t max_finish = 0;

@@ -16,4 +16,5 @@ src/LogGOPSim/build_info.h*
 .vscode/
 build/
 src/LogGOPSim/LogGOPSim-classic
+src/LogGOPSim/LogGOPSim-profile
 tests/goalx/schedule.txt
