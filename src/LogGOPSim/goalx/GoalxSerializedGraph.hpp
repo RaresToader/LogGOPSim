@@ -7,11 +7,13 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <fstream>
 #include <inttypes.h>
 #include <map>
+#include <memory>
 #include <print>
 #include <stdexcept>
 #include <string>
@@ -60,13 +62,17 @@ class SerializedGraph {
     std::uint32_t num_root_nodes_;
     std::uint32_t num_nodes_;
     std::uint32_t my_rank_;
-    std::uint16_t record_bytes_; // Bytes for each node record.
-    std::uint8_t edge_bytes_;    // Bytes for each edge.
-    std::vector<DeserializedNode> executable_nodes_;
+    std::uint16_t record_bytes_;                  // Bytes for each node record.
+    std::uint8_t edge_bytes_;                     // Bytes for each edge.
+    std::vector<std::uint32_t> executable_nodes_; // Offsets, decoded when handed out.
     const D& decoder_;
 
-    /* 0 = untouched; otherwise = outstanding dependencies + 1. */
-    std::vector<std::uint32_t> remaining_dependencies_;
+    struct Free {
+        void operator()(void* p) const { std::free(p); }
+    };
+    /* 0 = untouched; otherwise = outstanding dependencies + 1.
+     * calloc'd: pages of nodes that are never released are never touched. */
+    std::unique_ptr<std::uint32_t[], Free> remaining_dependencies_;
 
     /* Decrements each node's dependency counter from the EdgeRange,
      * and queues it into the ExecutableNodes when no dependencies remain. */
@@ -87,13 +93,18 @@ SerializedGraph<D>::SerializedGraph(const std::byte* rank_start, std::uint32_t r
     records_start_ = roots_nodes_start + std::uint64_t{num_root_nodes_} * edge_bytes_;
     appendix_start_ = records_start_ + std::uint64_t{num_nodes_} * record_bytes_;
 
-    remaining_dependencies_.resize(num_nodes_, 0);
+    remaining_dependencies_.reset(static_cast<std::uint32_t*>(
+        std::calloc(num_nodes_ ? num_nodes_ : 1, sizeof(std::uint32_t))));
+    if (!remaining_dependencies_) {
+        std::println(stderr, "Out of memory for the dependency counters of rank {}!", rank);
+        std::exit(EXIT_FAILURE);
+    }
 
     // Add the root nodes as the first executable nodes.
     for (std::uint32_t cnt = 0; cnt < num_root_nodes_; cnt++) {
         std::uint32_t offset = 0;
         std::memcpy(&offset, roots_nodes_start + std::uint64_t{cnt} * edge_bytes_, edge_bytes_);
-        executable_nodes_.emplace_back(get_node_by_offset(offset));
+        executable_nodes_.push_back(offset);
     }
 }
 
@@ -131,10 +142,13 @@ template <typename OutputNode>
     requires(std::is_trivially_copyable_v<OutputNode> &&
              std::is_base_of_v<typename SerializedGraph<D>::IdentifiableNode, OutputNode>)
 void SerializedGraph<D>::GetExecutableNodes(std::vector<OutputNode>& out) {
-    out.reserve(executable_nodes_.size());
-    for (const auto& source : executable_nodes_) {
-        out.emplace_back(
-            IdentifiableNode{static_cast<const NodeProperties&>(source), source.offset, my_rank_});
+    out.reserve(out.size() + executable_nodes_.size());
+    for (const std::uint32_t offset : executable_nodes_) {
+        OutputNode& node = out.emplace_back();
+        decoder_.read_node(records_start_ + std::size_t{offset} * record_bytes_,
+                           static_cast<NodeProperties&>(node));
+        node.offset = offset;
+        node.rank = my_rank_;
     }
     executable_nodes_.clear();
 }
@@ -172,8 +186,7 @@ void SerializedGraph<D>::release_dependencies(EdgeRange edges) {
         assert(remaining > 1 && "Releasing too many dependencies for the node!");
 
         if (--remaining == 1) {
-            auto& node = executable_nodes_.emplace_back(get_node_by_offset(dependent));
-            node.dependencies_count = 0;
+            executable_nodes_.push_back(dependent);
         }
     }
 }
