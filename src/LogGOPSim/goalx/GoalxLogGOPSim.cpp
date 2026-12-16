@@ -4,6 +4,7 @@
 #include "goalx/GoalxFileManager.hpp"
 #include "goalx/GoalxParser.hpp"
 #include "goalx/GoalxRequirements.hpp"
+#include "goalx/MatchQueue.hpp"
 #include "goalx/GoalxTimedComputation.hpp"
 #include "goalx/SimulatorNodeProperties.hpp"
 #include "goalx/decoders/GoalxGenericDecoder.hpp"
@@ -53,7 +54,22 @@ struct ruqelem_t {
     btime_t starttime; // only for visualization
     uint32_t size, src, tag, offset;
 };
-#ifdef LIST_MATCH
+#if defined(LIST_MATCH) && !defined(MATCH_STD)
+// contiguous queue (goalx/MatchQueue.hpp): same matching order and counts as the list below
+using ruq_t = goalx::MatchQueue<ruqelem_t>;
+static_assert(ruq_t::kAny == ANY_SOURCE && ruq_t::kAny == ANY_TAG, "MatchQueue wildcard");
+
+/* the number of elements searched, -1 if nothing matched */
+static MATCH_INLINE int match(const Node& elem, ruq_t& q, ruqelem_t& retelem, bool print) {
+    if (print)
+        std::println("++ [{}] searching matching queue for src {} tag {}", elem.rank, elem.peer,
+                     elem.tag);
+    const long i = q.find(elem.peer, elem.tag);
+    if (i < 0) return -1;
+    retelem = q.take(static_cast<std::size_t>(i));
+    return static_cast<int>(i) + 1;
+}
+#elif defined(LIST_MATCH) // the original list, for comparison (LogGOPSim-stdm)
 using ruq_t = std::list<ruqelem_t>;
 
 static MATCH_INLINE int match(const Node& elem, ruq_t& q, ruqelem_t& retelem, bool print) {

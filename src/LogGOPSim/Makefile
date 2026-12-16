@@ -35,6 +35,10 @@ all: $(BINARY) LogGOPSim-classic txt2bin goalx-convert
 $(BINARY): goalx/GoalxLogGOPSim.cpp $(GOALX_HEADERS) $(HLPR_OBJECTS) *.hpp *.h build_info.h $(OPT_STAMP)
 	$(CXX) $(CXXFLAGS) $(CXX23) goalx/GoalxLogGOPSim.cpp $(HLPR_OBJECTS) -o $(BINARY) $(LDFLAGS) $(LDLIBS)
 
+# comparison build: the original std::list matching queues
+LogGOPSim-stdm: goalx/GoalxLogGOPSim.cpp $(GOALX_HEADERS) $(HLPR_OBJECTS) *.hpp *.h build_info.h $(OPT_STAMP)
+	$(CXX) $(CXXFLAGS) $(CXX23) -DMATCH_STD goalx/GoalxLogGOPSim.cpp $(HLPR_OBJECTS) -o LogGOPSim-stdm $(LDFLAGS) $(LDLIBS)
+
 LogGOPSim-classic: $(ALL_OBJECTS) $(OPT_STAMP)
 	$(CXX) $(CXXFLAGS) $(ALL_OBJECTS) -o LogGOPSim-classic $(LDFLAGS) $(LDLIBS)
 
@@ -85,7 +89,7 @@ txt2bin_cmdline.h: txt2bin_cmdline.ggo
 clean:
 	rm -f $(AUTOGEN_SRC)
 	rm -f $(ALL_OBJECTS)
-	rm -f $(BINARY) LogGOPSim-classic
+	rm -f $(BINARY) LogGOPSim-classic LogGOPSim-stdm
 	rm -f txt2bin.cpp txt2bin bin2txt bin2dot simtest liblegacy_plugin.so goalx-convert
 	rm -f cmdline_txt2bin.* .opt-* build_info.h build_info.h.tmp
 
