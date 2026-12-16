@@ -12,6 +12,9 @@
 #define LIST_MATCH   // enables debugging the queues (check if empty)
 #define HOSTSYNC     // this is experimental to count synchronization times induced by message
                      // transmissions
+#ifdef HASH_MATCH    // -DHASH_MATCH: match messages with a hash map instead of lists
+#undef LIST_MATCH
+#endif
 #define GOALX_FIELD_SPEC(Node, member, name, flags)                                                \
     goalx::make_field<decltype(Node::member)>(offsetof(Node, member), name, flags)
 

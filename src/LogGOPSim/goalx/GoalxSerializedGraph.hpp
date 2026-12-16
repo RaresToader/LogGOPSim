@@ -46,6 +46,11 @@ class SerializedGraph {
     /* Get the number of nodes in the graph. */
     std::uint32_t num_nodes() const { return num_nodes_; }
 
+    /* The serialized record of a node. */
+    const std::byte* record(std::uint32_t offset) const {
+        return records_start_ + std::size_t{offset} * record_bytes_;
+    }
+
     /* Produces a dot representation of the graph. This is useful for debugging purposes. */
     void write_as_dot(std::ostream& out) const;
 

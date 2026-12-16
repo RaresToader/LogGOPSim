@@ -1,5 +1,3 @@
-// TODO: Currently only the code which assumes LIST_MATCH is ported. Maybe port the hashmap variant
-// as well?
 #include "Network.hpp"
 #include "Noise.hpp"
 #include "TimelineVisualization.hpp"
@@ -26,6 +24,7 @@
 #include <string>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -54,6 +53,7 @@ struct ruqelem_t {
     btime_t starttime; // only for visualization
     uint32_t size, src, tag, offset;
 };
+#ifdef LIST_MATCH
 using ruq_t = std::list<ruqelem_t>;
 
 static MATCH_INLINE int match(const Node& elem, ruq_t& q, ruqelem_t& retelem, bool print) {
@@ -74,6 +74,39 @@ static MATCH_INLINE int match(const Node& elem, ruq_t& q, ruqelem_t& retelem, bo
     }
     return -1;
 }
+#else
+struct TagSrcHash {
+    std::size_t operator()(const std::pair<uint32_t, uint32_t>& x) const {
+        return (x.first >> 16) + x.second;
+    }
+};
+// keyed by (tag, src); no wildcards, as in the classic simulator
+using ruq_t = std::unordered_map<std::pair<uint32_t, uint32_t>, std::queue<ruqelem_t>, TagSrcHash>;
+
+static MATCH_INLINE int match(const Node& elem, ruq_t& q, ruqelem_t& retelem, bool print) {
+    if (print)
+        std::println("++ [{}] searching matching queue for src {} tag {}", elem.rank, elem.peer,
+                     elem.tag);
+    auto iter = q.find(std::make_pair(elem.tag, elem.peer));
+    if (iter == q.end() || iter->second.empty()) return -1;
+    retelem = iter->second.front();
+    iter->second.pop();
+    return 0;
+}
+#endif
+
+static void enqueue(ruq_t& q, const ruqelem_t& e) {
+#ifdef LIST_MATCH
+    q.push_back(e);
+#else
+    q[std::make_pair(e.tag, e.src)].push(e);
+#endif
+}
+
+/* seconds spent in each load phase (TIMING line, --emit-results) */
+struct LoadTiming {
+    double header_s = 0, validate_s = 0, decoder_init_s = 0, counters_s = 0;
+};
 
 /* JSON string literal */
 static std::string json_str(const std::string& v) {
@@ -96,8 +129,8 @@ static std::string json_str(const std::string& v) {
 /* one JSON object with this run's measurements and the build that produced them (for audit and
  * plots) */
 static void emit_results(const char* path, const char* trace, const Schema& schema,
-                         const char* build, double sim_s, std::uint64_t events,
-                         std::uint64_t max_finish) {
+                         const char* build, const LoadTiming& timing, double sim_s,
+                         std::uint64_t events, std::uint64_t max_finish) {
     struct stat st;
     const long long bytes = stat(trace, &st) == 0 ? static_cast<long long>(st.st_size) : -1;
     struct rusage ru;
@@ -115,23 +148,110 @@ static void emit_results(const char* path, const char* trace, const Schema& sche
     std::println(f, "{{");
     std::println(f, "  \"trace\": {},", json_str(trace));
     std::println(f, "  \"trace_bytes\": {},", bytes);
-    std::println(f, "  \"format\": {},", json_str("goalx-1.1"));
-    std::println(f, "  \"schema_hash\": {},", json_str(std::format("{:016x}", schema.hash())));
-    std::println(f, "  \"decoder\": {},", json_str("generic"));
+    std::println(f, "  \"format\": {},", json_str(schema.legacy ? "legacy" : "goalx-1.1"));
+    std::println(f, "  \"schema_hash\": {},",
+                 json_str(schema.legacy ? "legacy" : std::format("{:016x}", schema.hash())));
+    std::println(f, "  \"decoder\": {},", json_str(MyDecoder::name));
     std::println(f, "  \"build\": {},", json_str(build));
     std::println(f, "  \"compiler\": {},", json_str(__VERSION__));
     std::println(f, "  \"cxxflags\": {},", json_str(GOALX_BUILD_FLAGS));
     std::println(f, "  \"git_commit\": {},", json_str(GOALX_BUILD_COMMIT));
-    // fprintf(f, "  \"header_s\": %.9f,\n", parser.timing.header_s);
-    // std::println(f, "  \"validate_s\": {:.9f},", 0.0); // part of decoder_init_s here
-    //   fprintf(f, "  \"decoder_init_s\": %.9f,\n", parser.timing.decoder_init_s);
-    //   fprintf(f, "  \"counters_s\": %.9f,\n", parser.timing.counters_s);
+    std::println(f, "  \"header_s\": {:.9f},", timing.header_s);
+    std::println(f, "  \"validate_s\": {:.9f},", timing.validate_s);
+    std::println(f, "  \"decoder_init_s\": {:.9f},", timing.decoder_init_s);
+    std::println(f, "  \"counters_s\": {:.9f},", timing.counters_s);
     std::println(f, "  \"sim_s\": {:.9f},", sim_s);
     std::println(f, "  \"events\": {},", events);
     std::println(f, "  \"peak_rss_bytes\": {},", rss);
     std::println(f, "  \"max_finish_time\": {}", max_finish);
     std::println(f, "}}");
     std::fclose(f);
+}
+
+/* A decoder call, as LogGOPSim-classic --record-calls writes them: kind in the top 2 bits. */
+struct DecoderCall {
+    uint32_t rank, idx_and_kind;
+};
+
+/* Decodes the records as the simulator does, no simulation (--bench-decode): every record in file
+ * order or the calls recorded from a real run (--bench-order). */
+template <goalx::Decoder D>
+static int bench_decode(const gengetopt_args_info& args, const goalx::Parser<D>& parser,
+                        const D& dec, const char* build) {
+    const auto& graphs = parser.schedules();
+    std::vector<DecoderCall> calls;
+    std::string order = args.bench_order_arg;
+    if (order == "file") {
+        for (uint32_t r = 0; r < graphs.size(); r++) {
+            for (uint32_t i = 0; i < graphs[r].num_nodes(); i++) {
+                for (uint32_t k = 0; k < 4; k++) calls.push_back({r, i | (k << 30)});
+            }
+        }
+    } else {
+        FILE* f = std::fopen(order.c_str(), "rb");
+        if (f == nullptr) {
+            std::perror(order.c_str());
+            return EXIT_FAILURE;
+        }
+        DecoderCall c;
+        while (std::fread(&c, sizeof c, 1, f) == 1) {
+            if (c.rank >= graphs.size() ||
+                (c.idx_and_kind & 0x3FFFFFFFu) >= graphs[c.rank].num_nodes()) {
+                std::println(stderr, "Error: recorded call {} does not fit this trace",
+                             calls.size());
+                return EXIT_FAILURE;
+            }
+            calls.push_back(c);
+        }
+        std::fclose(f);
+        order = "sim";
+    }
+
+    const auto replay = [&] {
+        uint64_t sum = 0;
+        typename D::node_type op{};
+        for (const DecoderCall& c : calls) {
+            const std::byte* rec = graphs[c.rank].record(c.idx_and_kind & 0x3FFFFFFFu);
+            switch (c.idx_and_kind >> 30) {
+            case 0:
+                dec.read_node(rec, op);
+                sum += op.type + op.peer + op.size + op.tag + op.cpu + op.nic;
+                break;
+            case 1:
+                sum += dec.depcnt(rec);
+                break;
+            case 2: {
+                const goalx::EdgeRange e = dec.done_edges(rec);
+                sum += e.count + e.first;
+            } break;
+            default: {
+                const goalx::EdgeRange e = dec.start_edges(rec);
+                sum += e.count + e.first;
+            } break;
+            }
+        }
+        return sum;
+    };
+
+    // double the repetitions until a run takes long enough to time
+    int reps = args.bench_decode_arg < 1 ? 1 : args.bench_decode_arg;
+    uint64_t checksum = 0;
+    double s = 0;
+    while (true) {
+        s = goalx::timed([&] {
+                for (int rep = 0; rep < reps; rep++) checksum = replay();
+            }).seconds;
+        if (s >= args.bench_min_seconds_arg || reps >= (1 << 28)) break;
+        reps *= 2;
+    }
+    uint64_t records = 0;
+    for (const auto& g : graphs) records += g.num_nodes();
+    const double calls_per_s = s > 0 ? calls.size() * static_cast<double>(reps) / s : 0.0;
+    std::println("DECODE: decoder={} build={} order={} records={} calls={} reps={} seconds={:.6f} "
+                 "records_per_s={:.1f} calls_per_s={:.1f} checksum={}",
+                 D::name, build, order, records, calls.size(), reps, s, calls_per_s / 4,
+                 calls_per_s, checksum);
+    return 0;
 }
 
 int main(int argc, char** argv) {
@@ -144,6 +264,28 @@ int main(int argc, char** argv) {
     if (cmdline_parser(argc, argv, &args_info) != 0) {
         std::println(stderr, "Couldn't parse command line arguments!");
         std::exit(EXIT_FAILURE);
+    }
+    // these need the C decoder table of LogGOPSim-classic; this simulator reads every trace with
+    // the template decoder
+    if (std::strcmp(args_info.decoder_arg, "auto") != 0 &&
+        std::strcmp(args_info.decoder_arg, "generic") != 0) {
+        std::println(stderr, "Error: --decoder {} is available only in LogGOPSim-classic",
+                     args_info.decoder_arg);
+        std::exit(EXIT_FAILURE);
+    }
+    if (args_info.record_calls_given || args_info.bench_inline_given || args_info.cpu_from_given ||
+        args_info.nic_from_given) {
+        std::println(stderr, "Error: --record-calls, --bench-inline, --cpu-from and --nic-from are "
+                             "available only in LogGOPSim-classic");
+        std::exit(EXIT_FAILURE);
+    }
+    std::vector<Requirement> reqs;
+    {
+        std::string err;
+        if (!parse_requirements(args_info.require_arg, &reqs, &err)) {
+            std::println(stderr, "Invalid --require: {}", err);
+            std::exit(EXIT_FAILURE);
+        }
     }
 
 #ifndef LIST_MATCH
@@ -169,14 +311,40 @@ int main(int argc, char** argv) {
     const char* build = "debug";
 #endif
 
+    const auto t_load = std::chrono::steady_clock::now();
+    LoadTiming timing;
     auto [file_manager, time_create_schema] =
         goalx::timed([&args_info] { return goalx::GoalxFileManager{args_info.filename_arg}; });
-    auto decoder_ret = MyDecoder::create(file_manager.schema());
+    timing.header_s = time_create_schema;
+    if (args_info.save_mem_given)
+        std::println("--save-mem has no effect: traces are mapped read-only");
+
+    // the fields the trace must provide (--require)
+    auto [valid, validate_s] = goalx::timed([&] {
+        std::string err;
+        if (!validate_schema(file_manager.schema(), reqs, file_manager.num_ranks(),
+                             file_manager.max_cpu(), file_manager.max_nic(), &err)) {
+            std::println(stderr, "Error: trace '{}': {}", args_info.filename_arg, err);
+            return false;
+        }
+        return true;
+    });
+    if (!valid) std::exit(EXIT_FAILURE);
+    timing.validate_s = validate_s;
+
+    auto [decoder_ret, decoder_init_s] =
+        goalx::timed([&file_manager] { return MyDecoder::create(file_manager.schema()); });
     if (!decoder_ret.has_value()) {
         std::println("Error constructing the decoder: {}", decoder_ret.error());
         std::exit(EXIT_FAILURE);
     }
-    goalx::Parser<MyDecoder> parser{file_manager, decoder_ret.value()};
+    timing.decoder_init_s = decoder_init_s;
+    auto [parser, counters_s] = goalx::timed([&file_manager, &decoder_ret] {
+        return goalx::Parser<MyDecoder>{file_manager, decoder_ret.value()};
+    });
+    timing.counters_s = counters_s;
+    const double load_s =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - t_load).count();
 
     const uint32_t num_ranks = file_manager.num_ranks();
     const uint32_t max_cpu = file_manager.max_cpu();
@@ -188,13 +356,13 @@ int main(int argc, char** argv) {
         file_manager.schema().print(stdout, num_ranks, max_cpu, max_nic);
         return 0;
     }
+    if (args_info.bench_decode_given)
+        return bench_decode(args_info, parser, decoder_ret.value(), build);
 
+    Network net(&args_info);
     std::println("size: {} ({} CPUs, {} NICs); L={}, o={} g={}, G={}, O={}, P={}, S={}", num_ranks,
                  ncpus, nnics, L, o, g, G, O, num_ranks, S);
 
-    // TODO: decoder throughput only bench
-
-    Network net(&args_info);
     TimelineVisualization tlviz(&args_info, num_ranks);
     Noise osnoise(&args_info, num_ranks);
 
@@ -245,8 +413,10 @@ int main(int argc, char** argv) {
     // TODO: Maybe reuse the timed function abstraction for the simulation
     std::chrono::steady_clock::time_point tsim = std::chrono::steady_clock::now();
 
-    // TODO: probably an API like this is needed
-    // uint64_t num_events = parser.NumNodes();
+    // every node is an event; every message adds one (--progress)
+    uint64_t num_events = 0;
+    for (const auto& graph : parser.schedules()) num_events += graph.num_nodes();
+    uint32_t lastperc = 0;
     std::vector<Node> free_ops;
     for (uint32_t rank = 0; rank < num_ranks; rank++) {
         parser.GetExecutableNodes<Node>(free_ops,
@@ -349,7 +519,7 @@ int main(int argc, char** argv) {
                 elem.time = elem.time + o +
                             L; // arrival time of first byte only (G will be charged at receiver)
 #ifdef STRICT_ORDER
-                // TODO: num_events++ (MSG is a new event), once --progress is ported
+                num_events++;       // MSG is a new event
                 elem.ts = aqtime++; // new element in queue
 #endif
                 if (print)
@@ -447,11 +617,7 @@ int main(int argc, char** argv) {
                 nelem.src = elem.peer;
                 nelem.tag = elem.tag;
                 nelem.offset = elem.offset;
-#ifdef LIST_MATCH
-                rq[elem.rank].push_back(nelem);
-#else
-                // TODO: hash map version
-#endif
+                enqueue(rq[elem.rank], nelem);
             }
         } break;
 
@@ -546,11 +712,7 @@ int main(int argc, char** argv) {
                     nelem.tag = elem.tag;
                     nelem.offset = elem.offset;
                     nelem.starttime = elem.time; // when it was started
-#ifdef LIST_MATCH
-                    uq[elem.rank].push_back(nelem);
-#else
-                    // TODO: hash map version
-#endif
+                    enqueue(uq[elem.rank], nelem);
                 }
             } else {
                 elem.time =
@@ -612,7 +774,17 @@ int main(int argc, char** argv) {
             free_ops.clear();
         }
 
-        // TODO: --progress (needs the total number of nodes, see num_events above)
+#ifdef STRICT_ORDER
+        if (args_info.progress_given && num_events / 100 * lastperc < aqtime) {
+            std::print("progress: {} % ({}) ", lastperc, aqtime);
+            lastperc++;
+            std::size_t maxrq = 0, maxuq = 0;
+            for (const ruq_t& q : rq) maxrq = std::max(maxrq, q.size());
+            for (const ruq_t& q : uq) maxuq = std::max(maxuq, q.size());
+            std::println("[sizes: aq: {} max rq: {} max uq: {}]", active_queue.size(), maxrq,
+                         maxuq);
+        }
+#endif
     }
 
     const double sim_s =
@@ -629,16 +801,16 @@ int main(int argc, char** argv) {
     std::println("PERFORMANCE: Processes: {} \t Events: {} \t Time: {:.6f} s \t Speed: {:.2f} ev/s",
                  num_ranks, aqtime, sim_s, static_cast<double>(aqtime) / sim_s);
     if (args_info.timing_given) {
-        // TODO: this hardcores the decoder name as "generic" for now. Also, some timing info is
-        // missing.
-        std::println("TIMING: decoder=generic build={} header_s={:.6f} sim_s={:.6f} events={}",
-                     build, time_create_schema, sim_s, aqtime);
+        std::println("TIMING: decoder={} build={} load_s={:.6f} header_s={:.6f} validate_s={:.6f} "
+                     "decoder_init_s={:.6f} counters_s={:.6f} sim_s={:.6f} events={}",
+                     MyDecoder::name, build, load_s, timing.header_s, timing.validate_s,
+                     timing.decoder_init_s, timing.counters_s, sim_s, aqtime);
     }
     if (args_info.emit_results_given) {
         btime_t max_finish = 0;
         for (uint32_t i = 0; i < num_ranks; i++) max_finish = std::max(max_finish, finish_time(i));
         emit_results(args_info.emit_results_arg, args_info.filename_arg, file_manager.schema(),
-                     build, sim_s, aqtime, max_finish);
+                     build, timing, sim_s, aqtime, max_finish);
     }
 
     // check if all queues are empty!!

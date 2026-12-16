@@ -19,15 +19,22 @@ find_re2c()
 find_package(Graphviz REQUIRED)
 include_directories(${GRAPHVIZ_INCLUDE_DIRS})
 add_gengetopt_files(LogGOPSim/loggopsim_cmdline)
-add_executable(LogGOPSim LogGOPSim/loggopsim_cmdline.c LogGOPSim/LogGOPSim.cpp)
+# LogGOPSim: the simulator on the goalx/ reader (C++23, needs CMake >= 3.20);
+# LogGOPSim-classic: the C++11 simulator with the C decoder table, kept for comparison
+add_executable(LogGOPSim LogGOPSim/loggopsim_cmdline.c LogGOPSim/goalx/GoalxLogGOPSim.cpp)
+set_target_properties(LogGOPSim PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
+target_include_directories(LogGOPSim PRIVATE ${PROJECT_SOURCE_DIR}/LogGOPSim)
+add_executable(LogGOPSim-classic LogGOPSim/loggopsim_cmdline.c LogGOPSim/LogGOPSim.cpp)
 # commit baked into LogGOPSim for --emit-results (read when CMake configures; "unknown" without git)
 execute_process(COMMAND git describe --always --dirty --abbrev=7 WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
                 OUTPUT_VARIABLE GOALX_GIT_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 if(NOT GOALX_GIT_COMMIT)
   set(GOALX_GIT_COMMIT unknown)
 endif()
-target_compile_definitions(LogGOPSim PRIVATE GOALX_BUILD_COMMIT="${GOALX_GIT_COMMIT}" GOALX_BUILD_FLAGS="${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
-target_link_libraries(LogGOPSim ${GRAPHVIZ_CGRAPH_LIBRARY})
+foreach(sim LogGOPSim LogGOPSim-classic)
+  target_compile_definitions(${sim} PRIVATE GOALX_BUILD_COMMIT="${GOALX_GIT_COMMIT}" GOALX_BUILD_FLAGS="${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_RELWITHDEBINFO}")
+  target_link_libraries(${sim} ${GRAPHVIZ_CGRAPH_LIBRARY})
+endforeach()
 
 # build txt2bin
 add_gengetopt_files(LogGOPSim/txt2bin_cmdline)
@@ -90,14 +97,15 @@ add_test(NAME loggopsim_schedgen2_bcast COMMAND LogGOPSim -f schedule.bin)
 add_library(legacy_plugin MODULE ${PROJECT_SOURCE_DIR}/../examples/decoder_plugin/legacy_plugin.c)
 target_include_directories(legacy_plugin PRIVATE ${PROJECT_SOURCE_DIR}/LogGOPSim)
 set_target_properties(legacy_plugin PROPERTIES PREFIX "lib" SUFFIX ".so" OUTPUT_NAME legacy_plugin)
-target_link_libraries(LogGOPSim ${CMAKE_DL_LIBS})
+target_link_libraries(LogGOPSim-classic ${CMAKE_DL_LIBS})
 
-# test the self-describing GOALX format: legacy and GOALX must simulate identically
+# test the self-describing GOALX format: legacy and GOALX must simulate identically with every
+# decoder of the C decoder table (LogGOPSim-classic)
 set(GOALX_TESTS ${PROJECT_SOURCE_DIR}/../tests)
 set(GOALX_NARROW peer:11,tag:22,size:24,cpu:2,nic:1,ndep:12,depix:20,nsdep:4)
-add_test(NAME goalx_compare_features COMMAND sh ${GOALX_TESTS}/compare_formats.sh $<TARGET_FILE:LogGOPSim> $<TARGET_FILE:txt2bin> ${GOALX_TESTS}/goal_features.goal ${GOALX_NARROW})
-add_test(NAME goalx_compare_binary_tree COMMAND sh ${GOALX_TESTS}/compare_formats.sh $<TARGET_FILE:LogGOPSim> $<TARGET_FILE:txt2bin> ${PROJECT_SOURCE_DIR}/LogGOPSim/binary_tree_32.goal ${GOALX_NARROW})
-add_test(NAME goalx_compare_schedgen2_bcast COMMAND sh ${GOALX_TESTS}/compare_formats.sh $<TARGET_FILE:LogGOPSim> $<TARGET_FILE:txt2bin> ${PROJECT_SOURCE_DIR}/Schedgen2/schedule.goal ${GOALX_NARROW})
+add_test(NAME goalx_compare_features COMMAND sh ${GOALX_TESTS}/compare_formats.sh $<TARGET_FILE:LogGOPSim-classic> $<TARGET_FILE:txt2bin> ${GOALX_TESTS}/goal_features.goal ${GOALX_NARROW})
+add_test(NAME goalx_compare_binary_tree COMMAND sh ${GOALX_TESTS}/compare_formats.sh $<TARGET_FILE:LogGOPSim-classic> $<TARGET_FILE:txt2bin> ${PROJECT_SOURCE_DIR}/LogGOPSim/binary_tree_32.goal ${GOALX_NARROW})
+add_test(NAME goalx_compare_schedgen2_bcast COMMAND sh ${GOALX_TESTS}/compare_formats.sh $<TARGET_FILE:LogGOPSim-classic> $<TARGET_FILE:txt2bin> ${PROJECT_SOURCE_DIR}/Schedgen2/schedule.goal ${GOALX_NARROW})
 set_tests_properties(goalx_compare_schedgen2_bcast PROPERTIES DEPENDS schedgen2_bcast)
 
 # values that do not fit the declared width are refused instead of truncated
@@ -113,7 +121,7 @@ add_test(NAME loggopsim_goalx_require_missing COMMAND LogGOPSim -f features.goal
 add_test(NAME loggopsim_goalx_require_present COMMAND LogGOPSim -f features_gpu.goalx.bin --require gpu_id:6)
 set_tests_properties(loggopsim_goalx_require_missing PROPERTIES WILL_FAIL TRUE DEPENDS txt2bin_goalx_features)
 set_tests_properties(loggopsim_goalx_require_present PROPERTIES DEPENDS txt2bin_goalx_features_gpu)
-add_test(NAME loggopsim_goalx_rejects_fixed_decoder COMMAND LogGOPSim -f features.goalx.bin --decoder fixed)
+add_test(NAME loggopsim_goalx_rejects_fixed_decoder COMMAND LogGOPSim-classic -f features.goalx.bin --decoder fixed)
 set_tests_properties(loggopsim_goalx_rejects_fixed_decoder PROPERTIES WILL_FAIL TRUE DEPENDS txt2bin_goalx_features)
 
 # test liballprof
