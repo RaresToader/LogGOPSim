@@ -60,7 +60,7 @@ Parser<D>::Parser(const GoalxFileManager& file_manager, const D& decoder)
         std::uint64_t rank_end_offset;
         get(file_manager_.jump_table_start(), pos, rank_start_offset);
         get(file_manager_.jump_table_start(), pos, rank_end_offset);
-        schedules_.emplace_back(SerializedGraph{file_manager_.mapping_start() + rank_start_offset,
+        schedules_.emplace_back(SerializedGraph{file_manager_.ranks_start() + rank_start_offset,
                                                 cnt, file_manager_.schema(), decoder_});
     }
 }

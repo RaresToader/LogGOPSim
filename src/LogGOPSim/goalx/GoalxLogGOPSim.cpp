@@ -179,13 +179,8 @@ int main(int argc, char** argv) {
     goalx::Parser<MyDecoder> parser{file_manager, decoder_ret.value()};
 
     const uint32_t num_ranks = file_manager.num_ranks();
-    // The largest value of a field in the trace, 0 if the trace doesn't have it.
-    const auto field_max = [&file_manager](const char* name) -> uint32_t {
-        const FieldDesc* field = file_manager.schema().find(name);
-        return field ? static_cast<uint32_t>(field->max_value) : 0;
-    };
-    const uint32_t max_cpu = field_max("cpu");
-    const uint32_t max_nic = field_max("nic");
+    const uint32_t max_cpu = file_manager.max_cpu();
+    const uint32_t max_nic = file_manager.max_nic();
     const uint32_t ncpus = max_cpu + 1;
     const uint32_t nnics = max_nic + 1;
 

@@ -18,6 +18,9 @@
 
 namespace goalx {
 
+/* Legacy traces: this magic cookie, then the fixed 39-byte records of Schema::legacy_layout(). */
+inline constexpr std::uint64_t LEGACY_MAGIC = 4223;
+
 class GoalxFileManager {
   public:
     GoalxFileManager(const std::filesystem::path& file);
@@ -30,15 +33,20 @@ class GoalxFileManager {
     std::uint32_t max_nic() const { return max_nic_; }
     std::uint32_t num_ranks() const { return num_ranks_; }
     const std::byte* jump_table_start() const { return jump_table_start_; }
+    /* What the jump table's offsets count from (legacy: the byte after the magic cookie). */
+    const std::byte* ranks_start() const { return ranks_start_; }
 
   private:
     const std::byte* mapping_start_;
     const std::byte* jump_table_start_;
+    const std::byte* ranks_start_;
     std::size_t mapping_length_;
     Schema schema_;
     std::uint32_t num_ranks_;
     std::uint32_t max_cpu_;
     std::uint32_t max_nic_;
+
+    void read_legacy_header(std::size_t pos);
 };
 
 GoalxFileManager::GoalxFileManager(const std::filesystem::path& file) {
@@ -71,6 +79,11 @@ GoalxFileManager::GoalxFileManager(const std::filesystem::path& file) {
     std::uint8_t endianness;
 
     get(mapping_start_, pos, magic_cookie);
+    ranks_start_ = mapping_start_;
+    if (magic_cookie == LEGACY_MAGIC) {
+        read_legacy_header(pos);
+        return;
+    }
     if (magic_cookie != GOALX_MAGIC) {
         std::println(stderr, "Expected GOALX magic cookie {} corresponding, but got {}!",
                      GOALX_MAGIC, magic_cookie);
@@ -188,6 +201,23 @@ GoalxFileManager::GoalxFileManager(const std::filesystem::path& file) {
     auto parse_time_sec =
         std::chrono::duration<double>(end_parse_header - start_parse_header).count();
     std::println("Header parse time {:.5f} seconds", parse_time_sec);
+}
+
+/* num_ranks (u32), max_cpu (u8), max_nic (u8), then the jump table. */
+void GoalxFileManager::read_legacy_header(std::size_t pos) {
+    std::uint8_t max_cpu, max_nic;
+    get(mapping_start_, pos, num_ranks_);
+    get(mapping_start_, pos, max_cpu);
+    get(mapping_start_, pos, max_nic);
+    max_cpu_ = max_cpu;
+    max_nic_ = max_nic;
+    if (pos + sizeof(uint64_t) * 2 * num_ranks_ > mapping_length_) {
+        std::println(stderr, "Jump table extends past the end of the file!");
+        std::exit(EXIT_FAILURE);
+    }
+    schema_ = Schema::legacy_layout();
+    jump_table_start_ = mapping_start_ + pos;
+    ranks_start_ = mapping_start_ + sizeof(std::uint64_t);
 }
 
 GoalxFileManager::~GoalxFileManager() {
