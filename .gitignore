@@ -17,3 +17,5 @@ src/LogGOPSim/build_info.h*
 build/
 src/LogGOPSim/LogGOPSim-classic
 tests/goalx/schedule.txt
+src/LogGOPSim/LogGOPSim-static
+src/LogGOPSim/LogGOPSim-stdm
