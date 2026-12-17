@@ -22,8 +22,10 @@ SIM=$SRC/LogGOPSim
 DIR=$(mktemp -d)
 trap 'rm -rf "$DIR"' EXIT
 
-# GOALX layouts: automatic widths packed and aligned, ANY in 32-bit fields, wide unaligned fields
-SCHEMAS="auto,peer:32,tag:32 auto,size:40,depix:27 auto,peer:20,tag:31,ndep:13"
+# GOALX layouts: automatic widths packed (records shorter than 8 bytes) and aligned, ANY in 32-bit
+# fields, wide unaligned fields, a 64-bit field (one plain load), an explicit start-edge index
+# (sdepix) and an unaligned 61-bit field in the last 8 bytes of the record
+SCHEMAS="auto,peer:32,tag:32 auto,size:40,depix:27 auto,peer:20,tag:31,ndep:13 auto,size:64,sdepix:9 auto,size:61,sdepix:5"
 TRACES=""
 for goal in "$@"; do
 	g=$(basename "$goal" .goal)
