@@ -28,6 +28,11 @@ class Parser {
 
     explicit Parser(const GoalxFileManager& file_manager, const D& decoder);
 
+    // The graphs keep a reference to decoder_: a moved or copied Parser would leave them pointing
+    // at the old one. (Returning a Parser by value still works: that is guaranteed copy elision.)
+    Parser(const Parser&) = delete;
+    Parser& operator=(const Parser&) = delete;
+
     const Schedules& schedules() const { return schedules_; }
     Schedules& schedules() { return schedules_; }
 

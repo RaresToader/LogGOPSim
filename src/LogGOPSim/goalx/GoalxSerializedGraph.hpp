@@ -22,14 +22,19 @@
 
 namespace goalx {
 
+/* A node's properties and where it is (rank, offset in the rank). It depends only on the node
+ * properties, not on the decoder, so the simulator's node type is the same for every decoder. */
+template <class NodeProperties>
+struct IdentifiableNode : NodeProperties {
+    std::uint32_t offset;
+    std::uint32_t rank;
+};
+
 template <Decoder D>
 class SerializedGraph {
   public:
     using NodeProperties = typename D::node_type;
-    struct IdentifiableNode : NodeProperties {
-        std::uint32_t offset;
-        std::uint32_t rank;
-    };
+    using IdentifiableNode = goalx::IdentifiableNode<NodeProperties>;
 
     SerializedGraph(const std::byte* rank_start, std::uint32_t rank, const Schema& schema,
                     const D& decoder);

@@ -145,8 +145,8 @@ static std::string json_str(const std::string& v) {
 /* one JSON object with this run's measurements and the build that produced them (for audit and
  * plots) */
 static void emit_results(const char* path, const char* trace, const Schema& schema,
-                         const char* build, const LoadTiming& timing, double sim_s,
-                         std::uint64_t events, std::uint64_t max_finish) {
+                         const char* decoder, const char* build, const LoadTiming& timing,
+                         double sim_s, std::uint64_t events, std::uint64_t max_finish) {
     struct stat st;
     const long long bytes = stat(trace, &st) == 0 ? static_cast<long long>(st.st_size) : -1;
     struct rusage ru;
@@ -167,7 +167,7 @@ static void emit_results(const char* path, const char* trace, const Schema& sche
     std::println(f, "  \"format\": {},", json_str(schema.legacy ? "legacy" : "goalx-1.1"));
     std::println(f, "  \"schema_hash\": {},",
                  json_str(schema.legacy ? "legacy" : std::format("{:016x}", schema.hash())));
-    std::println(f, "  \"decoder\": {},", json_str(MyDecoder::name));
+    std::println(f, "  \"decoder\": {},", json_str(decoder));
     std::println(f, "  \"build\": {},", json_str(build));
     std::println(f, "  \"compiler\": {},", json_str(__VERSION__));
     std::println(f, "  \"cxxflags\": {},", json_str(GOALX_BUILD_FLAGS));
@@ -270,46 +270,14 @@ static int bench_decode(const gengetopt_args_info& args, const goalx::Parser<D>&
     return 0;
 }
 
-int main(int argc, char** argv) {
+/* --print-schema, --bench-decode or the simulation, compiled for decoder D (chosen in main()) */
+template <goalx::Decoder D>
+static int run(gengetopt_args_info& args_info, const goalx::GoalxFileManager& file_manager,
+               const D& decoder, LoadTiming timing,
+               std::chrono::steady_clock::time_point t_load, const char* build) {
 
 #ifdef STRICT_ORDER
     btime_t aqtime = 0;
-#endif
-
-    gengetopt_args_info args_info;
-    if (cmdline_parser(argc, argv, &args_info) != 0) {
-        std::println(stderr, "Couldn't parse command line arguments!");
-        std::exit(EXIT_FAILURE);
-    }
-    // these need the C decoder table of LogGOPSim-classic; this simulator reads every trace with
-    // the template decoder
-    if (std::strcmp(args_info.decoder_arg, "auto") != 0 &&
-        std::strcmp(args_info.decoder_arg, "generic") != 0) {
-        std::println(stderr, "Error: --decoder {} is available only in LogGOPSim-classic",
-                     args_info.decoder_arg);
-        std::exit(EXIT_FAILURE);
-    }
-    if (args_info.record_calls_given || args_info.bench_inline_given || args_info.cpu_from_given ||
-        args_info.nic_from_given) {
-        std::println(stderr, "Error: --record-calls, --bench-inline, --cpu-from and --nic-from are "
-                             "available only in LogGOPSim-classic");
-        std::exit(EXIT_FAILURE);
-    }
-    std::vector<Requirement> reqs;
-    {
-        std::string err;
-        if (!parse_requirements(args_info.require_arg, &reqs, &err)) {
-            std::println(stderr, "Invalid --require: {}", err);
-            std::exit(EXIT_FAILURE);
-        }
-    }
-
-#ifndef LIST_MATCH
-    if (args_info.qstat_given) {
-        std::println(
-            "WARNING: --qstat option provided, but LogGOPSim was compiled with LIST_MATCH;\n"
-            "         statistics on match queue behavior are NOT valid.\n");
-    }
 #endif
 
     // TODO: these could probably live in a struct
@@ -321,43 +289,9 @@ int main(int argc, char** argv) {
     const bool print = args_info.verbose_given;
     const uint32_t S = args_info.LogGOPS_S_arg;
 
-#ifdef __OPTIMIZE__
-    const char* build = "optimized";
-#else
-    const char* build = "debug";
-#endif
-
-    const auto t_load = std::chrono::steady_clock::now();
-    LoadTiming timing;
-    auto [file_manager, time_create_schema] =
-        goalx::timed([&args_info] { return goalx::GoalxFileManager{args_info.filename_arg}; });
-    timing.header_s = time_create_schema;
-    if (args_info.save_mem_given)
-        std::println("--save-mem has no effect: traces are mapped read-only");
-
-    // the fields the trace must provide (--require)
-    auto [valid, validate_s] = goalx::timed([&] {
-        std::string err;
-        if (!validate_schema(file_manager.schema(), reqs, file_manager.num_ranks(),
-                             file_manager.max_cpu(), file_manager.max_nic(), &err)) {
-            std::println(stderr, "Error: trace '{}': {}", args_info.filename_arg, err);
-            return false;
-        }
-        return true;
-    });
-    if (!valid) std::exit(EXIT_FAILURE);
-    timing.validate_s = validate_s;
-
-    auto [decoder_ret, decoder_init_s] =
-        goalx::timed([&file_manager] { return MyDecoder::create(file_manager.schema()); });
-    if (!decoder_ret.has_value()) {
-        std::println("Error constructing the decoder: {}", decoder_ret.error());
-        std::exit(EXIT_FAILURE);
-    }
-    timing.decoder_init_s = decoder_init_s;
-    auto [parser, counters_s] = goalx::timed([&file_manager, &decoder_ret] {
-        return goalx::Parser<MyDecoder>{file_manager, decoder_ret.value()};
-    });
+    // the graphs keep a reference to the parser's copy of the decoder
+    auto [parser, counters_s] = goalx::timed(
+        [&file_manager, &decoder] { return goalx::Parser<D>{file_manager, decoder}; });
     timing.counters_s = counters_s;
     const double load_s =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t_load).count();
@@ -373,7 +307,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (args_info.bench_decode_given)
-        return bench_decode(args_info, parser, decoder_ret.value(), build);
+        return bench_decode(args_info, parser, decoder, build);
 
     Network net(&args_info);
     std::println("size: {} ({} CPUs, {} NICs); L={}, o={} g={}, G={}, O={}, P={}, S={}", num_ranks,
@@ -435,7 +369,7 @@ int main(int argc, char** argv) {
     uint32_t lastperc = 0;
     std::vector<Node> free_ops;
     for (uint32_t rank = 0; rank < num_ranks; rank++) {
-        parser.GetExecutableNodes<Node>(free_ops,
+        parser.template GetExecutableNodes<Node>(free_ops,
                                         rank); // appends to free_ops, which is cleared after use
         std::sort(free_ops.begin(), free_ops.end(), gnp_op_comp_func());
         for (Node& node : free_ops) {
@@ -749,7 +683,7 @@ int main(int argc, char** argv) {
         check_hosts.erase(std::unique(check_hosts.begin(), check_hosts.end()), check_hosts.end());
 
         for (uint32_t rank : check_hosts) {
-            parser.GetExecutableNodes<Node>(free_ops, rank);
+            parser.template GetExecutableNodes<Node>(free_ops, rank);
             // ensure that the free ops are ordered by type
             std::sort(free_ops.begin(), free_ops.end(), gnp_op_comp_func());
 
@@ -819,14 +753,14 @@ int main(int argc, char** argv) {
     if (args_info.timing_given) {
         std::println("TIMING: decoder={} build={} load_s={:.6f} header_s={:.6f} validate_s={:.6f} "
                      "decoder_init_s={:.6f} counters_s={:.6f} sim_s={:.6f} events={}",
-                     MyDecoder::name, build, load_s, timing.header_s, timing.validate_s,
+                     D::name, build, load_s, timing.header_s, timing.validate_s,
                      timing.decoder_init_s, timing.counters_s, sim_s, aqtime);
     }
     if (args_info.emit_results_given) {
         btime_t max_finish = 0;
         for (uint32_t i = 0; i < num_ranks; i++) max_finish = std::max(max_finish, finish_time(i));
         emit_results(args_info.emit_results_arg, args_info.filename_arg, file_manager.schema(),
-                     build, timing, sim_s, aqtime, max_finish);
+                     D::name, build, timing, sim_s, aqtime, max_finish);
     }
 
     // check if all queues are empty!!
@@ -906,4 +840,88 @@ int main(int argc, char** argv) {
     }
 
     return 0;
+}
+
+/* Creates the decoder that --decoder selects for this schema and calls f with it; f is compiled
+ * once per decoder type. auto and generic: the run-time GenericDecoder (the only one so far). */
+template <class F>
+static int with_decoder(const Schema& schema, LoadTiming& timing, F&& f) {
+    auto [decoder, decoder_init_s] = goalx::timed(
+        [&schema] { return goalx::GenericDecoder<SimulatorNodeProperties>::create(schema); });
+    timing.decoder_init_s = decoder_init_s;
+    if (!decoder.has_value()) {
+        std::println("Error constructing the decoder: {}", decoder.error());
+        std::exit(EXIT_FAILURE);
+    }
+    return f(*decoder);
+}
+
+int main(int argc, char** argv) {
+    gengetopt_args_info args_info;
+    if (cmdline_parser(argc, argv, &args_info) != 0) {
+        std::println(stderr, "Couldn't parse command line arguments!");
+        std::exit(EXIT_FAILURE);
+    }
+    // these need the C decoder table of LogGOPSim-classic; this simulator reads every trace with
+    // the template decoder
+    if (std::strcmp(args_info.decoder_arg, "auto") != 0 &&
+        std::strcmp(args_info.decoder_arg, "generic") != 0) {
+        std::println(stderr, "Error: --decoder {} is available only in LogGOPSim-classic",
+                     args_info.decoder_arg);
+        std::exit(EXIT_FAILURE);
+    }
+    if (args_info.record_calls_given || args_info.bench_inline_given || args_info.cpu_from_given ||
+        args_info.nic_from_given) {
+        std::println(stderr, "Error: --record-calls, --bench-inline, --cpu-from and --nic-from are "
+                             "available only in LogGOPSim-classic");
+        std::exit(EXIT_FAILURE);
+    }
+    std::vector<Requirement> reqs;
+    {
+        std::string err;
+        if (!parse_requirements(args_info.require_arg, &reqs, &err)) {
+            std::println(stderr, "Invalid --require: {}", err);
+            std::exit(EXIT_FAILURE);
+        }
+    }
+
+#ifndef LIST_MATCH
+    if (args_info.qstat_given) {
+        std::println(
+            "WARNING: --qstat option provided, but LogGOPSim was compiled with LIST_MATCH;\n"
+            "         statistics on match queue behavior are NOT valid.\n");
+    }
+#endif
+
+#ifdef __OPTIMIZE__
+    const char* build = "optimized";
+#else
+    const char* build = "debug";
+#endif
+
+    const auto t_load = std::chrono::steady_clock::now();
+    LoadTiming timing;
+    auto [file_manager, time_create_schema] =
+        goalx::timed([&args_info] { return goalx::GoalxFileManager{args_info.filename_arg}; });
+    timing.header_s = time_create_schema;
+    if (args_info.save_mem_given)
+        std::println("--save-mem has no effect: traces are mapped read-only");
+
+    // the fields the trace must provide (--require)
+    auto [valid, validate_s] = goalx::timed([&] {
+        std::string err;
+        if (!validate_schema(file_manager.schema(), reqs, file_manager.num_ranks(),
+                             file_manager.max_cpu(), file_manager.max_nic(), &err)) {
+            std::println(stderr, "Error: trace '{}': {}", args_info.filename_arg, err);
+            return false;
+        }
+        return true;
+    });
+    if (!valid) std::exit(EXIT_FAILURE);
+    timing.validate_s = validate_s;
+
+    return with_decoder(file_manager.schema(), timing,
+                        [&]<goalx::Decoder D>(const D& decoder) {
+                            return run(args_info, file_manager, decoder, timing, t_load, build);
+                        });
 }

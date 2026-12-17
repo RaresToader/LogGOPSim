@@ -44,10 +44,8 @@ struct goalx::NodeSpec<SimulatorNodeProperties> {
     };
 };
 
-using MyDecoder = goalx::GenericDecoder<SimulatorNodeProperties>;
-
 // TODO: Because of extending from the base class, fields are no longer ordered by size.
-struct SimulatorNode : goalx::SerializedGraph<MyDecoder>::IdentifiableNode {
+struct SimulatorNode : goalx::IdentifiableNode<SimulatorNodeProperties> {
     btime_t time;
     btime_t starttime;
 #ifdef HOSTSYNC
