@@ -53,11 +53,15 @@ class GenericDecoder {
     EdgeRange start_edges(const std::byte* rec) const;
 
   private:
-    static const char* chars(const std::byte* rec) { return reinterpret_cast<const char*>(rec); }
+    /* A present field's value (extract_field); Any: check for ANY if the field can hold it. */
+    template <bool Any>
+    static GOALX_INLINE std::uint64_t read(const Accessor& a, const std::byte* rec) {
+        return extract_field(rec, a.byte_off, a.shift, a.mask, Any && a.any_sentinel);
+    }
 
     /* The value of node property I (field_specs[I]) in the record. */
     template <std::size_t I>
-    std::uint64_t value(const char* rec) const;
+    std::uint64_t value(const std::byte* rec) const;
 
     std::array<Accessor, field_specs.size()> props_; // Absent: present = false, value dflt.
     Accessor depcnt_, ndep_, depix_, nsdep_, sdepix_;
@@ -83,36 +87,37 @@ GOALX_INLINE void GenericDecoder<NodeProperties>::read_node(const std::byte* rec
     // Unrolled at compile time: each member's offset and size are constants, so every store is a
     // plain move. layout_of() guarantees required fields are present: they skip the presence check.
     [&]<std::size_t... I>(std::index_sequence<I...>) {
-        (store_member<field_specs[I].size>(out + field_specs[I].offset, value<I>(chars(rec))), ...);
+        (store_member<field_specs[I].size>(out + field_specs[I].offset, value<I>(rec)), ...);
     }(std::make_index_sequence<field_specs.size()>{});
 }
 
 template <typename NodeProperties>
 template <std::size_t I>
-GOALX_INLINE std::uint64_t GenericDecoder<NodeProperties>::value(const char* rec) const {
-    if constexpr (field_specs[I].flags & optional) return props_[I].get(rec);
-    else return props_[I].template get_simple<true>(rec);
+GOALX_INLINE std::uint64_t GenericDecoder<NodeProperties>::value(const std::byte* rec) const {
+    if constexpr (field_specs[I].flags & optional) {
+        if (!props_[I].present) return props_[I].dflt;
+    }
+    return read<true>(props_[I], rec);
 }
 
 template <typename NodeProperties>
 GOALX_INLINE std::uint32_t GenericDecoder<NodeProperties>::depcnt(const std::byte* rec) const {
-    return static_cast<std::uint32_t>(depcnt_.get_simple<false>(chars(rec)));
+    return static_cast<std::uint32_t>(read<false>(depcnt_, rec));
 }
 
 template <typename NodeProperties>
 GOALX_INLINE EdgeRange GenericDecoder<NodeProperties>::done_edges(const std::byte* rec) const {
-    return {static_cast<std::uint32_t>(ndep_.get_simple<false>(chars(rec))),
-            static_cast<std::uint32_t>(depix_.get_simple<false>(chars(rec)))};
+    return {static_cast<std::uint32_t>(read<false>(ndep_, rec)),
+            static_cast<std::uint32_t>(read<false>(depix_, rec))};
 }
 
 template <typename NodeProperties>
 GOALX_INLINE EdgeRange GenericDecoder<NodeProperties>::start_edges(const std::byte* rec) const {
-    const char* r = chars(rec);
     std::uint32_t first =
         sdepix_.present
-            ? static_cast<std::uint32_t>(sdepix_.get_simple<false>(r))
-            : static_cast<std::uint32_t>(depix_.get_simple<false>(r) + ndep_.get_simple<false>(r));
-    return {static_cast<std::uint32_t>(nsdep_.get_simple<false>(r)), first};
+            ? static_cast<std::uint32_t>(read<false>(sdepix_, rec))
+            : static_cast<std::uint32_t>(read<false>(depix_, rec) + read<false>(ndep_, rec));
+    return {static_cast<std::uint32_t>(read<false>(nsdep_, rec)), first};
 }
 
 } // namespace goalx

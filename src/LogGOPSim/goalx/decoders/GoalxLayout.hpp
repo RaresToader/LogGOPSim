@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <format>
 #include <string>
@@ -47,6 +48,21 @@ struct FieldLayout {
         return a;
     }
 };
+
+/*
+ * The bit extraction of both decoders: GenericDecoder passes run-time values, StaticDecoder
+ * constants (it then compiles to one load, shift and mask). A field is read with one 8-byte load
+ * at byte_off: the no-straddle rule makes that enough, Accessor's end-of-record rule keeps it
+ * inside the record. any: all ones of the field's width means ANY (0xFFFFFFFF).
+ */
+GOALX_INLINE std::uint64_t extract_field(const std::byte* rec, std::uint32_t byte_off,
+                                         unsigned shift, std::uint64_t mask, bool any) {
+    std::uint64_t w;
+    std::memcpy(&w, rec + byte_off, sizeof w);
+    const std::uint64_t v = (w >> shift) & mask;
+    if (any && v == mask) return 0xFFFFFFFFULL;
+    return v;
+}
 
 template <std::size_t N>
 struct DecoderLayout {

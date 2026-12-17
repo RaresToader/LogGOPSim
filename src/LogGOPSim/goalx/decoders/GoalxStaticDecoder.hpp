@@ -109,19 +109,22 @@ class StaticDecoder {
     static GOALX_INLINE std::uint64_t get(const std::byte* rec) {
         if constexpr (!F.present()) {
             return F.dflt;
-        } else {
-            std::uint64_t v;
+        } else if constexpr (F.shift % 8 == 0 &&
+                             (F.width == 8 || F.width == 16 || F.width == 32 || F.width == 64)) {
+            // a byte-aligned field of a load's size: a plain load of that size, no shift or mask
             constexpr std::uint32_t at = F.byte_off + F.shift / 8;
-            if constexpr (F.shift % 8 == 0 && F.width == 8) v = load<std::uint8_t>(rec + at);
-            else if constexpr (F.shift % 8 == 0 && F.width == 16) v = load<std::uint16_t>(rec + at);
-            else if constexpr (F.shift % 8 == 0 && F.width == 32) v = load<std::uint32_t>(rec + at);
-            else if constexpr (F.shift == 0 && F.width == 64) v = load<std::uint64_t>(rec + at);
-            else v = (load<std::uint64_t>(rec + F.byte_off) >> F.shift) & F.mask();
+            std::uint64_t v;
+            if constexpr (F.width == 8) v = load<std::uint8_t>(rec + at);
+            else if constexpr (F.width == 16) v = load<std::uint16_t>(rec + at);
+            else if constexpr (F.width == 32) v = load<std::uint32_t>(rec + at);
+            else v = load<std::uint64_t>(rec + at);
             // at 32 bits, all ones already is 0xFFFFFFFF
             if constexpr (F.any && F.width != 32) {
                 if (v == F.mask()) return 0xFFFFFFFFULL;
             }
             return v;
+        } else {
+            return extract_field(rec, F.byte_off, F.shift, F.mask(), F.any);
         }
     }
 };
