@@ -15,6 +15,7 @@
 #include <print>
 #include <sys/mman.h>
 #include <type_traits>
+#include <unistd.h>
 
 namespace goalx {
 
@@ -26,6 +27,10 @@ class GoalxFileManager {
     GoalxFileManager(const std::filesystem::path& file);
 
     ~GoalxFileManager();
+
+    // it owns the mapping
+    GoalxFileManager(const GoalxFileManager&) = delete;
+    GoalxFileManager& operator=(const GoalxFileManager&) = delete;
 
     const Schema& schema() const { return schema_; }
     const std::byte* mapping_start() const { return mapping_start_; }
@@ -40,7 +45,8 @@ class GoalxFileManager {
     const std::byte* mapping_start_;
     const std::byte* jump_table_start_;
     const std::byte* ranks_start_;
-    std::size_t mapping_length_;
+    std::size_t mapping_length_;  // The file's size.
+    std::size_t reserved_length_; // The mapping's: the file and at least kReadSlack zero bytes.
     Schema schema_;
     std::uint32_t num_ranks_;
     std::uint32_t max_cpu_;
@@ -48,6 +54,14 @@ class GoalxFileManager {
 
     void read_legacy_header(std::size_t pos);
 };
+
+/*
+ * The decoders read every field with one 8-byte load at the field's byte offset, clamped to the
+ * last 8 bytes of the record. A record can be shorter than 8 bytes (a small packed trace), so a
+ * load of the file's last record may reach up to 7 bytes past the end of the file: the mapping
+ * is followed by at least this many readable zero bytes.
+ */
+inline constexpr std::size_t kReadSlack = 8;
 
 GoalxFileManager::GoalxFileManager(const std::filesystem::path& file) {
     using clock = std::chrono::steady_clock;
@@ -64,12 +78,16 @@ GoalxFileManager::GoalxFileManager(const std::filesystem::path& file) {
         std::exit(EXIT_FAILURE);
     }
 
-    mapping_start_ =
-        static_cast<std::byte*>(mmap(NULL, mapping_length_, PROT_READ, MAP_PRIVATE, fileno(fd), 0));
-    if (mapping_start_ == MAP_FAILED) {
+    // reserve zero pages for the file and the slack, then map the file over their start
+    const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+    reserved_length_ = (mapping_length_ + kReadSlack + page - 1) / page * page;
+    void* area = mmap(NULL, reserved_length_, PROT_READ, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (area == MAP_FAILED ||
+        mmap(area, mapping_length_, PROT_READ, MAP_PRIVATE | MAP_FIXED, fileno(fd), 0) == MAP_FAILED) {
         std::println(stderr, "Couldn't mmap the trace!");
         std::exit(EXIT_FAILURE);
     }
+    mapping_start_ = static_cast<const std::byte*>(area);
     std::fclose(fd);
 
     std::size_t pos = 0;
@@ -153,6 +171,13 @@ GoalxFileManager::GoalxFileManager(const std::filesystem::path& file) {
         }
         f.name = std::string(reinterpret_cast<const char*>(mapping_start_ + pos), name_len);
         pos += name_len;
+        // what the decoders' single 8-byte load relies on (the schema hash does not check it)
+        if (f.width > 64 || (f.bit_offset % 8) + f.width > 64 ||
+            std::uint32_t{f.bit_offset} + f.width > schema_.record_bits) {
+            std::println(stderr, "Field {} (bits {}, width {}) is not a valid field of a {}-bit "
+                                 "record!", f.name, f.bit_offset, f.width, schema_.record_bits);
+            std::exit(EXIT_FAILURE);
+        }
         if (schema_.find(f.name) != nullptr) {
             std::println(stderr, "Field name {} declared twice!", f.name);
             std::exit(EXIT_FAILURE);
@@ -221,7 +246,7 @@ void GoalxFileManager::read_legacy_header(std::size_t pos) {
 }
 
 GoalxFileManager::~GoalxFileManager() {
-    if (munmap(const_cast<std::byte*>(mapping_start_), mapping_length_)) {
+    if (munmap(const_cast<std::byte*>(mapping_start_), reserved_length_)) {
         std::println("Cannot unmmap the file!");
         std::exit(EXIT_FAILURE);
     }

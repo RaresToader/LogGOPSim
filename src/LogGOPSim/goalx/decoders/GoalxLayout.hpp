@@ -133,6 +133,18 @@ std::expected<LayoutOf<Node>, std::string> layout_of(const Schema& schema) {
     l.record_bytes = schema.record_bytes;
     l.edge_bytes = schema.edge_bytes;
 
+    // every field is read with one 8-byte load (GoalxFileManager checks this for files)
+    auto loadable = [&](const FieldLayout& f, const char* what) {
+        if (f.present() && f.shift + f.width > 64)
+            fail(std::string(what) + " cannot be read with one 8-byte load");
+    };
+    for (std::size_t i = 0; i < specs.size(); i++) loadable(l.props[i], specs[i].name);
+    loadable(l.depcnt, builtin_field_names[FK_DEPCNT]);
+    loadable(l.ndep, builtin_field_names[FK_NDEP]);
+    loadable(l.depix, builtin_field_names[FK_DEPIX]);
+    loadable(l.nsdep, builtin_field_names[FK_NSDEP]);
+    loadable(l.sdepix, builtin_field_names[FK_SDEPIX]);
+
     if (!err.empty()) return std::unexpected(err);
     return l;
 }
