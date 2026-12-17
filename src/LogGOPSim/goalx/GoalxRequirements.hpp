@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <type_traits>
 
 namespace goalx {
@@ -26,5 +27,16 @@ consteval FieldSpec make_field(std::size_t offset, const char* name, std::uint8_
 
 template <class NodeProperties>
 struct NodeSpec;
+
+/* Writes v to a node member of Size bytes (1, 2, 4 or 8) at dst, without assuming its alignment. */
+template <std::uint8_t Size>
+[[gnu::always_inline]] inline void store_member(std::byte* dst, std::uint64_t v) {
+    using T = std::conditional_t<
+        Size == 1, std::uint8_t,
+        std::conditional_t<Size == 2, std::uint16_t,
+                           std::conditional_t<Size == 4, std::uint32_t, std::uint64_t>>>;
+    const T x = static_cast<T>(v);
+    std::memcpy(dst, &x, sizeof x);
+}
 
 } // namespace goalx

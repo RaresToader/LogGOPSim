@@ -82,6 +82,8 @@ class SerializedGraph {
     /* Decrements each node's dependency counter from the EdgeRange,
      * and queues it into the ExecutableNodes when no dependencies remain. */
     void release_dependencies(EdgeRange edges);
+    template <std::uint8_t EdgeBytes>
+    void release_dependencies(EdgeRange edges);
 
     DeserializedNode get_node_by_offset(std::uint32_t offset) const;
 };
@@ -176,10 +178,26 @@ void SerializedGraph<D>::MarkNodeAsDone(uint32_t offset) {
 
 template <Decoder D>
 void SerializedGraph<D>::release_dependencies(EdgeRange edges) {
+    // One switch per call instead of a memcpy of run-time size per edge (a library call).
+    switch (edge_bytes_) {
+    case 1:
+        return release_dependencies<1>(edges);
+    case 2:
+        return release_dependencies<2>(edges);
+    case 3:
+        return release_dependencies<3>(edges);
+    default:
+        return release_dependencies<4>(edges);
+    }
+}
+
+template <Decoder D>
+template <std::uint8_t EdgeBytes>
+void SerializedGraph<D>::release_dependencies(EdgeRange edges) {
     for (std::uint32_t i = 0; i < edges.count; ++i) {
         std::uint32_t dependent = 0;
-        std::memcpy(&dependent, appendix_start_ + (edges.first + std::uint64_t{i}) * edge_bytes_,
-                    edge_bytes_);
+        std::memcpy(&dependent, appendix_start_ + (edges.first + std::uint64_t{i}) * EdgeBytes,
+                    EdgeBytes);
         auto& remaining = remaining_dependencies_[dependent];
 
         if (remaining == 0) {
