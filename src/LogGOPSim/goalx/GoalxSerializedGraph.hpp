@@ -183,16 +183,21 @@ void SerializedGraph<D>::MarkNodeAsDone(uint32_t offset) {
 
 template <Decoder D>
 void SerializedGraph<D>::release_dependencies(EdgeRange edges) {
-    // One switch per call instead of a memcpy of run-time size per edge (a library call).
-    switch (edge_bytes_) {
-    case 1:
-        return release_dependencies<1>(edges);
-    case 2:
-        return release_dependencies<2>(edges);
-    case 3:
-        return release_dependencies<3>(edges);
-    default:
-        return release_dependencies<4>(edges);
+    // A decoder for one layout knows the edge size at compile time; otherwise one switch per call
+    // instead of a memcpy of run-time size per edge (a library call).
+    if constexpr (requires { D::edge_bytes; }) {
+        return release_dependencies<D::edge_bytes>(edges);
+    } else {
+        switch (edge_bytes_) {
+        case 1:
+            return release_dependencies<1>(edges);
+        case 2:
+            return release_dependencies<2>(edges);
+        case 3:
+            return release_dependencies<3>(edges);
+        default:
+            return release_dependencies<4>(edges);
+        }
     }
 }
 

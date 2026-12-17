@@ -8,7 +8,15 @@
 #include "goalx/GoalxTimedComputation.hpp"
 #include "goalx/SimulatorNodeProperties.hpp"
 #include "goalx/decoders/GoalxGenericDecoder.hpp"
+#include "goalx/decoders/GoalxLayout.hpp"
+#include "goalx/decoders/GoalxStaticDecoder.hpp"
 #include "loggopsim_cmdline.h"
+// the record layouts that get a static decoder (goalx/gen_layouts.sh; make LAYOUTS=<header>)
+#ifdef GOALX_LAYOUTS_HEADER
+#include GOALX_LAYOUTS_HEADER
+#else
+#include "goalx/decoders/GoalxLayouts.generated.hpp"
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -18,11 +26,13 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <format>
 #include <iostream>
 #include <list>
 #include <print>
 #include <queue>
 #include <string>
+#include <tuple>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unordered_map>
@@ -843,17 +853,42 @@ static int run(gengetopt_args_info& args_info, const goalx::GoalxFileManager& fi
 }
 
 /* Creates the decoder that --decoder selects for this schema and calls f with it; f is compiled
- * once per decoder type. auto and generic: the run-time GenericDecoder (the only one so far). */
+ * once per decoder type. auto: the first compiled-in static decoder whose layout is exactly the
+ * trace's, else GenericDecoder; generic: GenericDecoder; static: a static decoder or an error. */
 template <class F>
-static int with_decoder(const Schema& schema, LoadTiming& timing, F&& f) {
-    auto [decoder, decoder_init_s] = goalx::timed(
-        [&schema] { return goalx::GenericDecoder<SimulatorNodeProperties>::create(schema); });
-    timing.decoder_init_s = decoder_init_s;
-    if (!decoder.has_value()) {
-        std::println("Error constructing the decoder: {}", decoder.error());
+static int with_decoder(const Schema& schema, const char* choice, LoadTiming& timing, F&& f) {
+    const auto t_decoder = std::chrono::steady_clock::now();
+    const auto seconds = [&t_decoder] {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - t_decoder).count();
+    };
+    const auto layout = goalx::layout_of<SimulatorNodeProperties>(schema);
+    if (!layout.has_value()) {
+        std::println("Error constructing the decoder: {}", layout.error());
         std::exit(EXIT_FAILURE);
     }
-    return f(*decoder);
+    if (std::strcmp(choice, "generic") != 0) {
+        bool found = false;
+        int ret = 0;
+        const auto try_one = [&]<class S>() {
+            if (found || S::layout != *layout) return;
+            found = true;
+            timing.decoder_init_s = seconds();
+            ret = f(S{});
+        };
+        [&]<class... S>(std::tuple<S...>*) {
+            (try_one.template operator()<S>(), ...);
+        }(static_cast<goalx::layouts::StaticDecoders*>(nullptr));
+        if (found) return ret;
+        if (std::strcmp(choice, "static") == 0) {
+            std::println(stderr,
+                         "Error: no compiled-in static decoder has this trace's layout; generate "
+                         "one with goalx/gen_layouts.sh (or use --decoder auto or generic)");
+            std::exit(EXIT_FAILURE);
+        }
+    }
+    const goalx::GenericDecoder<SimulatorNodeProperties> decoder(*layout);
+    timing.decoder_init_s = seconds();
+    return f(decoder);
 }
 
 int main(int argc, char** argv) {
@@ -863,9 +898,10 @@ int main(int argc, char** argv) {
         std::exit(EXIT_FAILURE);
     }
     // these need the C decoder table of LogGOPSim-classic; this simulator reads every trace with
-    // the template decoder
+    // a template decoder (static or generic)
     if (std::strcmp(args_info.decoder_arg, "auto") != 0 &&
-        std::strcmp(args_info.decoder_arg, "generic") != 0) {
+        std::strcmp(args_info.decoder_arg, "generic") != 0 &&
+        std::strcmp(args_info.decoder_arg, "static") != 0) {
         std::println(stderr, "Error: --decoder {} is available only in LogGOPSim-classic",
                      args_info.decoder_arg);
         std::exit(EXIT_FAILURE);
@@ -920,7 +956,21 @@ int main(int argc, char** argv) {
     if (!valid) std::exit(EXIT_FAILURE);
     timing.validate_s = validate_s;
 
-    return with_decoder(file_manager.schema(), timing,
+    // one line for goalx/gen_layouts.sh: LAYOUT <version> <name> <C++ initializer>
+    if (args_info.print_layout_given) {
+        const Schema& schema = file_manager.schema();
+        const auto layout = goalx::layout_of<SimulatorNodeProperties>(schema);
+        if (!layout.has_value()) {
+            std::println(stderr, "Error: {}", layout.error());
+            return EXIT_FAILURE;
+        }
+        const std::string name =
+            schema.legacy ? "legacy" : "h" + std::format("{:016x}", schema.hash()).substr(0, 12);
+        std::println("LAYOUT {} {} {}", goalx::kLayoutVersion, name, goalx::to_cpp(*layout));
+        return 0;
+    }
+
+    return with_decoder(file_manager.schema(), args_info.decoder_arg, timing,
                         [&]<goalx::Decoder D>(const D& decoder) {
                             return run(args_info, file_manager, decoder, timing, t_load, build);
                         });
