@@ -863,7 +863,7 @@ static int with_decoder(const Schema& schema, const char* choice, LoadTiming& ti
     };
     const auto layout = goalx::layout_of<SimulatorNodeProperties>(schema);
     if (!layout.has_value()) {
-        std::println("Error constructing the decoder: {}", layout.error());
+        std::println(stderr, "Error constructing the decoder: {}", layout.error());
         std::exit(EXIT_FAILURE);
     }
     if (std::strcmp(choice, "generic") != 0) {

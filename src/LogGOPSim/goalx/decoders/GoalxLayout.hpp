@@ -104,7 +104,7 @@ std::expected<LayoutOf<Node>, std::string> layout_of(const Schema& schema) {
         l.props[i] = detail::field_layout(f, schema.record_bytes, true);
         const std::string name = std::string("'") + spec.name + std::string("'");
         if (f == nullptr) {
-            if (!(spec.flags & optional)) fail("Schema has no " + name + " field");
+            if (!(spec.flags & optional)) fail("schema has no " + name + " field");
         } else if (f->width > 8 * spec.size) {
             fail(name + " is " + std::to_string(f->width) + " bits wide, its member holds " +
                  std::to_string(8 * spec.size));
@@ -122,7 +122,8 @@ std::expected<LayoutOf<Node>, std::string> layout_of(const Schema& schema) {
             if (needed) fail("schema has no " + name + " field");
             return;
         }
-        if (f->width > 32) fail(name + " is at most 32 are supported");
+        if (f->width > 32)
+            fail(name + " is " + std::to_string(f->width) + " bits wide, at most 32 are supported");
         out = detail::field_layout(f, schema.record_bytes, false);
     };
     structural(FK_DEPCNT, l.depcnt, true);
