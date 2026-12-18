@@ -7,5 +7,5 @@ option "output"  o "Output GOALX 1.1 trace" string typestr="filename"
 option "schema"  s "Field widths: auto (default) and/or name:width[=default],... as for txt2bin" string typestr="spec" optional
 option "layout"  l "Record layout: packed or aligned" values="packed","aligned" default="packed" string optional
 option "meta"    m "Extra metadata entry key=value (can be given multiple times)" string typestr="key=value" optional multiple
-option "split-tag" t "Move a communicator packed into the tag to its own field. Rule bits:N for tag = comm << N | tag (ATLAHS Schedgen: bits:24), decimal:M for tag = tag * M + comm (Schedgen2: decimal:1000). An ANY tag gets ANY in both fields" string typestr="rule" optional
+option "split-tag" t "Move values packed into the tag to fields of their own. Rule bits:N for tag = comm << N | tag (ATLAHS Schedgen: bits:24), decimal:M for tag = tag * M + comm (Schedgen2: decimal:1000), digits:name=digits,... for decimal digit groups after the tag, last field lowest (nccl: ATLAHS NCCL tags, digits:channel=2,seq=4,msg_type=1,comm_id=2). An ANY tag gets ANY in every field" string typestr="rule" optional
 option "comm-field" - "Name of the field --split-tag writes the communicator to" string default="comm_id" optional

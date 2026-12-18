@@ -26,12 +26,16 @@
  * that could save us up to 30% in space, but might harm time.
  */
 
+// atlahs_nccl: a send/recv also matches on the fields goalx-convert --split-tag nccl unpacks from
+// ATLAHS NCCL tags (custom fields, 0 if absent). They fill the padding: the node stays 24 bytes.
 struct SimulatorNodeProperties {
     std::uint64_t size;
     std::uint32_t peer, tag;
-    std::uint32_t comm_id; // communicator a send/recv matches in (custom field; 0 if absent)
+    std::uint16_t seq;                      // 4 digits
     std::uint8_t type, cpu, nic;
+    std::uint8_t channel, msg_type, comm_id; // 2, 1 and 2 digits
 };
+static_assert(sizeof(SimulatorNodeProperties) == 24, "the NCCL fields must fit the padding");
 
 template <>
 struct goalx::NodeSpec<SimulatorNodeProperties> {
@@ -42,6 +46,9 @@ struct goalx::NodeSpec<SimulatorNodeProperties> {
         GOALX_FIELD_SPEC(SimulatorNodeProperties, tag, "tag", goalx::required),
         GOALX_FIELD_SPEC(SimulatorNodeProperties, cpu, "cpu", goalx::optional),
         GOALX_FIELD_SPEC(SimulatorNodeProperties, nic, "nic", goalx::optional),
+        GOALX_FIELD_SPEC(SimulatorNodeProperties, channel, "channel", goalx::optional),
+        GOALX_FIELD_SPEC(SimulatorNodeProperties, seq, "seq", goalx::optional),
+        GOALX_FIELD_SPEC(SimulatorNodeProperties, msg_type, "msg_type", goalx::optional),
         GOALX_FIELD_SPEC(SimulatorNodeProperties, comm_id, "comm_id", goalx::optional),
     };
 };

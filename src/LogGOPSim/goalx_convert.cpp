@@ -7,9 +7,11 @@
  * maxima. So the output equals what txt2bin writes from the equivalent text
  * with the same options, except for the metadata.
  *
- * --split-tag undoes a communicator packed into the tag: each send and recv gets
- * the plain tag back and the communicator in a field of its own (--comm-field).
- * The rule is recorded in the metadata (tag_split).
+ * --split-tag undoes fields packed into the tag: each send and recv gets the
+ * plain tag back and every packed value in a field of its own. bits:N and
+ * decimal:M unpack a communicator (into --comm-field); digits:... unpack decimal
+ * digit groups, e.g. ATLAHS NCCL tags (nccl). The rule is recorded in the
+ * metadata (tag_split).
  */
 #include <map>
 #include <string>
@@ -29,37 +31,73 @@ static const char* partial_output = NULL;
 
 static const uint64_t ANY = 0xFFFFFFFFULL; // ANY_SOURCE, ANY_TAG and ANY communicator
 
-/* how a communicator was packed into the tag */
-struct TagSplit {
-	enum { NONE, BITS, DECIMAL } kind = NONE;
-	uint32_t n = 0; // BITS: the tag's low bits; DECIMAL: the multiplier
+/* ATLAHS NCCL tags: count, channel (2 digits), seq (4), type (1), comm_index (2), in decimal */
+static const char* const NCCL_RULE = "digits:channel=2,seq=4,msg_type=1,comm_id=2";
 
-	/* splits a packed tag into (tag, communicator) */
-	void apply(uint64_t& tag, uint64_t& comm) const {
-		if (tag == ANY) { // the packing kept no communicator (MPI_ANY_TAG): ANY communicator
-			comm = ANY;
+/* how values were packed into the tag */
+struct TagSplit {
+	enum { NONE, BITS, DECIMAL, DIGITS } kind = NONE;
+	uint32_t n = 0;                  // BITS: the tag's low bits; DECIMAL: the multiplier
+	std::vector<std::string> names;  // the fields, in the order they appear in the tag
+	std::vector<uint32_t> digits;    // DIGITS: the decimal digits of each field
+
+	/* splits a packed tag into the plain tag (what is left in front) and one value per field */
+	void apply(uint64_t& tag, std::vector<uint64_t>& values) const {
+		values.assign(names.size(), 0);
+		if (tag == ANY) { // the packing kept no values (MPI_ANY_TAG): ANY in every field
+			values.assign(names.size(), ANY);
 		} else if (kind == BITS) {
-			comm = tag >> n;
+			values[0] = tag >> n;
 			tag &= (uint64_t{1} << n) - 1;
-		} else {
-			comm = tag % n;
+		} else if (kind == DECIMAL) {
+			values[0] = tag % n;
 			tag /= n;
+		} else {
+			for (size_t i = names.size(); i-- > 0;) { // the last field holds the lowest digits
+				uint64_t p = 1;
+				for (uint32_t d = 0; d < digits[i]; d++) p *= 10;
+				values[i] = tag % p;
+				tag /= p;
+			}
 		}
 	}
 
-	static bool parse(const char* s, TagSplit* out) {
+	static bool parse(const char* s, const char* comm_field, TagSplit* out) {
 		char* end;
+		if (strcmp(s, "nccl") == 0) s = NCCL_RULE;
 		if (strncmp(s, "bits:", 5) == 0) {
 			out->kind = BITS;
+			out->names.assign(1, comm_field);
 			unsigned long v = strtoul(s + 5, &end, 10);
 			out->n = (uint32_t) v;
 			return *end == '\0' && end != s + 5 && v >= 1 && v <= 31;
 		}
 		if (strncmp(s, "decimal:", 8) == 0) {
 			out->kind = DECIMAL;
+			out->names.assign(1, comm_field);
 			unsigned long v = strtoul(s + 8, &end, 10);
 			out->n = (uint32_t) v;
 			return *end == '\0' && end != s + 8 && v >= 2 && v <= 0xFFFFFFFFUL;
+		}
+		if (strncmp(s, "digits:", 7) == 0) { // name=digits,...
+			out->kind = DIGITS;
+			std::string spec = s + 7;
+			uint32_t total = 0;
+			size_t pos = 0;
+			while (pos <= spec.size()) {
+				size_t comma = spec.find(',', pos);
+				std::string item = spec.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+				size_t eq = item.find('=');
+				if (eq == std::string::npos || eq == 0) return false;
+				unsigned long d = strtoul(item.c_str() + eq + 1, &end, 10);
+				if (*end != '\0' || end == item.c_str() + eq + 1 || d < 1 || d > 9) return false;
+				out->names.push_back(item.substr(0, eq));
+				out->digits.push_back((uint32_t) d);
+				total += (uint32_t) d;
+				if (comma == std::string::npos) break;
+				pos = comma + 1;
+			}
+			return !out->names.empty() && total <= 18; // the fields fit a 64-bit tag
 		}
 		return false;
 	}
@@ -71,8 +109,8 @@ static void remove_partial_output() {
 
 /* rebuilds rank r of the input as a writer-side graph */
 static void load_rank(SerializedGraph& in, const std::vector<int>& slot_of_custom, CustomNames& names,
-                      const std::vector<std::string>& custom, const TagSplit& split, const char* comm_field,
-                      Graph& g) {
+                      const std::vector<std::string>& custom, const TagSplit& split, Graph& g) {
+	std::vector<uint64_t> values;
 	uint32_t n = in.GetNumNodes();
 	std::vector<Node*> nodes(n);
 	std::vector<DeserializedNode> in_nodes(n);
@@ -89,10 +127,11 @@ static void load_rank(SerializedGraph& in, const std::vector<int>& slot_of_custo
 			nd->Custom.push_back(std::make_pair(names.get(custom[c]), in.GetCustom(i, (uint16_t) slot_of_custom[c])));
 		}
 		if (split.kind != TagSplit::NONE && (op.Type == OPTYPE_SEND || op.Type == OPTYPE_RECV)) {
-			uint64_t tag = op.Tag, comm;
-			split.apply(tag, comm);
+			uint64_t tag = op.Tag;
+			split.apply(tag, values);
 			nd->Tag = (uint32_t) tag;
-			nd->Custom.push_back(std::make_pair(names.get(comm_field), comm));
+			for (size_t f = 0; f < split.names.size(); f++)
+				nd->Custom.push_back(std::make_pair(names.get(split.names[f]), values[f]));
 		}
 		nodes[i] = nd;
 	}
@@ -131,8 +170,9 @@ int main(int argc, char** argv) {
 	}
 
 	TagSplit split;
-	if (args.split_tag_given && !TagSplit::parse(args.split_tag_arg, &split)) {
-		fprintf(stderr, "Invalid --split-tag '%s', expected bits:N (1 <= N <= 31) or decimal:M (M >= 2)\n", args.split_tag_arg);
+	if (args.split_tag_given && !TagSplit::parse(args.split_tag_arg, args.comm_field_arg, &split)) {
+		fprintf(stderr, "Invalid --split-tag '%s', expected bits:N (1 <= N <= 31), decimal:M (M >= 2), "
+		                "digits:name=digits,... (1 to 9 digits each, 18 in all) or nccl\n", args.split_tag_arg);
 		exit(EXIT_FAILURE);
 	}
 
@@ -143,9 +183,11 @@ int main(int argc, char** argv) {
 	for (size_t c = 0; c < custom.size(); c++) slot_of_custom.push_back(in.GetCustomSlot(custom[c].c_str()));
 	uint32_t num_ranks = in.schedules.size();
 	for (size_t c = 0; c < custom.size(); c++) {
-		if (split.kind != TagSplit::NONE && custom[c] == args.comm_field_arg) {
-			fprintf(stderr, "Error: the input already has a '%s' field\n", args.comm_field_arg);
-			exit(EXIT_FAILURE);
+		for (size_t f = 0; f < split.names.size(); f++) {
+			if (custom[c] == split.names[f]) {
+				fprintf(stderr, "Error: the input already has a '%s' field\n", custom[c].c_str());
+				exit(EXIT_FAILURE);
+			}
 		}
 	}
 
@@ -154,7 +196,7 @@ int main(int argc, char** argv) {
 	CustomNames names;
 	for (uint32_t r = 0; r < num_ranks; r++) {
 		Graph g;
-		load_rank(in.schedules[r], slot_of_custom, names, custom, split, args.comm_field_arg, g);
+		load_rank(in.schedules[r], slot_of_custom, names, custom, split, g);
 		g.collect_stats(stats, names, num_ranks);
 	}
 
@@ -171,8 +213,10 @@ int main(int argc, char** argv) {
 	schema.meta.push_back(std::make_pair(std::string("converted_from"), std::string(basename(&in_path[0]))));
 	schema.meta.push_back(std::make_pair(std::string("source_bytes"), std::to_string((unsigned long long) st.st_size)));
 	if (split.kind != TagSplit::NONE) {
-		schema.meta.push_back(std::make_pair(std::string("tag_split"),
-		                                     std::string(args.split_tag_arg) + " -> tag, " + args.comm_field_arg));
+		std::string fields = "tag";
+		for (size_t f = 0; f < split.names.size(); f++) fields += ", " + split.names[f];
+		std::string rule = strcmp(args.split_tag_arg, "nccl") == 0 ? NCCL_RULE : args.split_tag_arg;
+		schema.meta.push_back(std::make_pair(std::string("tag_split"), rule + " -> " + fields));
 	}
 	for (unsigned int i = 0; i < args.meta_given; i++) {
 		std::string kv = args.meta_arg[i];
@@ -193,7 +237,7 @@ int main(int argc, char** argv) {
 	}
 	for (uint32_t r = 0; r < num_ranks; r++) {
 		Graph g;
-		load_rank(in.schedules[r], slot_of_custom, names, custom, split, args.comm_field_arg, g);
+		load_rank(in.schedules[r], slot_of_custom, names, custom, split, g);
 		g.serialize_goalx(fd, r, num_ranks, stats.max_cpu, stats.max_nic, schema, names);
 	}
 	close(fd);

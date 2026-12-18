@@ -50,16 +50,30 @@
 
 using Node = SimulatorNode;
 
-static const uint32_t ANY_COMM = ~0u; // comm_id of an MPI_ANY_TAG recv whose communicator was lost
+static const uint64_t ANY_COMM = ~uint64_t{0}; // a match key that matches any (never made by match_key)
+
+// atlahs_nccl: the NCCL fields of a send/recv in one key, compared like a communicator. Each member
+// keeps its full width, so the decoder's check (field width <= member size) is all the validation
+// needed: different fields give different keys, and the unused top bits keep every key below ANY_COMM.
+using P = SimulatorNodeProperties;
+static constexpr unsigned kTypeBits = 8 * sizeof(P::msg_type), kSeqBits = 8 * sizeof(P::seq),
+                          kChanBits = 8 * sizeof(P::channel), kCommBits = 8 * sizeof(P::comm_id);
+static_assert(kCommBits + kChanBits + kSeqBits + kTypeBits < 64, "the match key must leave ANY_COMM free");
+
+static uint64_t match_key(const Node& e) {
+    return uint64_t{e.comm_id} << (kChanBits + kSeqBits + kTypeBits) |
+           uint64_t{e.channel} << (kSeqBits + kTypeBits) | uint64_t{e.seq} << kTypeBits | e.msg_type;
+}
+
 struct ruqelem_t {
     btime_t starttime; // only for visualization
     uint32_t size, src, tag, offset;
-    uint32_t comm; // communicator (comm_id); it must match too, ANY_COMM (all ones) matches any
+    uint64_t comm; // match_key() of the send/recv; it must match too, ANY_COMM (all ones) matches any
 };
 #if defined(LIST_MATCH) && !defined(MATCH_STD)
 // contiguous queue (goalx/MatchQueue.hpp): same matching order and counts as the list below
 using ruq_t = goalx::MatchQueue<ruqelem_t>;
-static_assert(ruq_t::kAny == ANY_SOURCE && ruq_t::kAny == ANY_TAG && ruq_t::kAny == ANY_COMM,
+static_assert(ruq_t::kAny == ANY_SOURCE && ruq_t::kAny == ANY_TAG && ruq_t::kAnyComm == ANY_COMM,
               "MatchQueue wildcard");
 
 /* the number of elements searched, -1 if nothing matched */
@@ -67,7 +81,7 @@ static MATCH_INLINE int match(const Node& elem, ruq_t& q, ruqelem_t& retelem, bo
     if (print)
         std::println("++ [{}] searching matching queue for src {} tag {}", elem.rank, elem.peer,
                      elem.tag);
-    const long i = q.find(elem.peer, elem.tag, elem.comm_id);
+    const long i = q.find(elem.peer, elem.tag, match_key(elem));
     if (i < 0) return -1;
     retelem = q.take(static_cast<std::size_t>(i));
     return static_cast<int>(i) + 1;
@@ -85,7 +99,7 @@ static MATCH_INLINE int match(const Node& elem, ruq_t& q, ruqelem_t& retelem, bo
         match_attempts++;
         if (elem.peer == ANY_SOURCE || iter->src == ANY_SOURCE || iter->src == elem.peer) {
             if ((elem.tag == ANY_TAG || iter->tag == ANY_TAG || iter->tag == elem.tag) &&
-                (elem.comm_id == ANY_COMM || iter->comm == ANY_COMM || iter->comm == elem.comm_id)) {
+                (iter->comm == ANY_COMM || iter->comm == match_key(elem))) {
                 retelem = *iter;
                 q.erase(iter);
                 return match_attempts;
@@ -636,7 +650,7 @@ int main(int argc, char** argv) {
                 nelem.size = elem.size;
                 nelem.src = elem.peer;
                 nelem.tag = elem.tag;
-                nelem.comm = elem.comm_id;
+                nelem.comm = match_key(elem);
                 nelem.offset = elem.offset;
                 enqueue(rq[elem.rank], nelem);
             }
@@ -731,7 +745,7 @@ int main(int argc, char** argv) {
                     nelem.size = elem.size;
                     nelem.src = elem.peer;
                     nelem.tag = elem.tag;
-                    nelem.comm = elem.comm_id;
+                    nelem.comm = match_key(elem);
                     nelem.offset = elem.offset;
                     nelem.starttime = elem.time; // when it was started
                     enqueue(uq[elem.rank], nelem);
