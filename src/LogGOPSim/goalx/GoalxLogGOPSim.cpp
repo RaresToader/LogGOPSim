@@ -50,21 +50,24 @@
 
 using Node = SimulatorNode;
 
+static const uint32_t ANY_COMM = ~0u; // comm_id of an MPI_ANY_TAG recv whose communicator was lost
 struct ruqelem_t {
     btime_t starttime; // only for visualization
     uint32_t size, src, tag, offset;
+    uint32_t comm; // communicator (comm_id); it must match too, ANY_COMM (all ones) matches any
 };
 #if defined(LIST_MATCH) && !defined(MATCH_STD)
 // contiguous queue (goalx/MatchQueue.hpp): same matching order and counts as the list below
 using ruq_t = goalx::MatchQueue<ruqelem_t>;
-static_assert(ruq_t::kAny == ANY_SOURCE && ruq_t::kAny == ANY_TAG, "MatchQueue wildcard");
+static_assert(ruq_t::kAny == ANY_SOURCE && ruq_t::kAny == ANY_TAG && ruq_t::kAny == ANY_COMM,
+              "MatchQueue wildcard");
 
 /* the number of elements searched, -1 if nothing matched */
 static MATCH_INLINE int match(const Node& elem, ruq_t& q, ruqelem_t& retelem, bool print) {
     if (print)
         std::println("++ [{}] searching matching queue for src {} tag {}", elem.rank, elem.peer,
                      elem.tag);
-    const long i = q.find(elem.peer, elem.tag);
+    const long i = q.find(elem.peer, elem.tag, elem.comm_id);
     if (i < 0) return -1;
     retelem = q.take(static_cast<std::size_t>(i));
     return static_cast<int>(i) + 1;
@@ -81,7 +84,8 @@ static MATCH_INLINE int match(const Node& elem, ruq_t& q, ruqelem_t& retelem, bo
     for (auto iter = q.begin(); iter != q.end(); ++iter) {
         match_attempts++;
         if (elem.peer == ANY_SOURCE || iter->src == ANY_SOURCE || iter->src == elem.peer) {
-            if (elem.tag == ANY_TAG || iter->tag == ANY_TAG || iter->tag == elem.tag) {
+            if ((elem.tag == ANY_TAG || iter->tag == ANY_TAG || iter->tag == elem.tag) &&
+                (elem.comm_id == ANY_COMM || iter->comm == ANY_COMM || iter->comm == elem.comm_id)) {
                 retelem = *iter;
                 q.erase(iter);
                 return match_attempts;
@@ -632,6 +636,7 @@ int main(int argc, char** argv) {
                 nelem.size = elem.size;
                 nelem.src = elem.peer;
                 nelem.tag = elem.tag;
+                nelem.comm = elem.comm_id;
                 nelem.offset = elem.offset;
                 enqueue(rq[elem.rank], nelem);
             }
@@ -726,6 +731,7 @@ int main(int argc, char** argv) {
                     nelem.size = elem.size;
                     nelem.src = elem.peer;
                     nelem.tag = elem.tag;
+                    nelem.comm = elem.comm_id;
                     nelem.offset = elem.offset;
                     nelem.starttime = elem.time; // when it was started
                     enqueue(uq[elem.rank], nelem);
@@ -835,12 +841,14 @@ int main(int argc, char** argv) {
 #ifdef LIST_MATCH
         if (!uq[i].empty()) {
             std::println("unexpected queue on host {} contains {} elements!", i, uq[i].size());
-            for (const ruqelem_t& e : uq[i]) std::println(" src: {}, tag: {}", e.src, e.tag);
+            for (const ruqelem_t& e : uq[i])
+                std::println(" src: {}, tag: {}, comm: {}", e.src, e.tag, e.comm);
             ok = false;
         }
         if (!rq[i].empty()) {
             std::println("receive queue on host {} contains {} elements!", i, rq[i].size());
-            for (const ruqelem_t& e : rq[i]) std::println(" src: {}, tag: {}", e.src, e.tag);
+            for (const ruqelem_t& e : rq[i])
+                std::println(" src: {}, tag: {}, comm: {}", e.src, e.tag, e.comm);
             ok = false;
         }
 #endif

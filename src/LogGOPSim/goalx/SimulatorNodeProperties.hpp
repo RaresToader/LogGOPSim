@@ -29,6 +29,7 @@
 struct SimulatorNodeProperties {
     std::uint64_t size;
     std::uint32_t peer, tag;
+    std::uint32_t comm_id; // communicator a send/recv matches in (custom field; 0 if absent)
     std::uint8_t type, cpu, nic;
 };
 
@@ -41,6 +42,7 @@ struct goalx::NodeSpec<SimulatorNodeProperties> {
         GOALX_FIELD_SPEC(SimulatorNodeProperties, tag, "tag", goalx::required),
         GOALX_FIELD_SPEC(SimulatorNodeProperties, cpu, "cpu", goalx::optional),
         GOALX_FIELD_SPEC(SimulatorNodeProperties, nic, "nic", goalx::optional),
+        GOALX_FIELD_SPEC(SimulatorNodeProperties, comm_id, "comm_id", goalx::optional),
     };
 };
 

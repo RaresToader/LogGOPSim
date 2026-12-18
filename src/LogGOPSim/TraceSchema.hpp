@@ -252,6 +252,7 @@ struct FieldStats {
 	bool     any_used[FK_NUM_BUILTIN]; // peer/tag: the ANY value occurs
 	std::vector<std::pair<std::string, uint64_t> > custom_max;
 	std::vector<uint64_t> custom_count;      // nodes that carry each custom attribute
+	std::vector<bool> custom_any;            // the ANY value (0xFFFFFFFF) occurs in each custom attribute
 	uint64_t total_nodes;                    // nodes of the whole trace
 	uint64_t max_nodes_per_rank;
 	uint32_t max_cpu, max_nic;
@@ -270,15 +271,25 @@ struct FieldStats {
 	}
 
 	void note_custom(const std::string& name, uint64_t v) {
+		const bool any = v == 0xFFFFFFFFULL; // ANY, as for peer/tag: not a value
 		for (size_t i = 0; i < custom_max.size(); i++) {
 			if (custom_max[i].first == name) {
-				if (v > custom_max[i].second) custom_max[i].second = v;
+				if (any) custom_any[i] = true;
+				else if (v > custom_max[i].second) custom_max[i].second = v;
 				custom_count[i]++;
 				return;
 			}
 		}
-		custom_max.push_back(std::make_pair(name, v));
+		custom_max.push_back(std::make_pair(name, any ? 0 : v));
 		custom_count.push_back(1);
+		custom_any.push_back(any);
+	}
+
+	bool custom_any_used(const std::string& name) const {
+		for (size_t i = 0; i < custom_max.size(); i++) {
+			if (custom_max[i].first == name) return custom_any[i];
+		}
+		return false;
 	}
 
 	/* true if some node of the trace does not carry the attribute (it then stores the default) */
@@ -525,16 +536,24 @@ class Schema {
 			uint64_t dflt = it && it->has_default ? it->dflt : 0;
 			// nodes without the attribute store the default: it is a stored value too
 			if (st.custom_absent_somewhere(names[i]) && dflt > mx) mx = dflt;
-			uint8_t need = bits_for(std::max(mx, dflt));
+			// the all-ones value is reserved when ANY is used
+			const bool any = st.custom_any_used(names[i]);
+			if (any && std::max(mx, dflt) >= 0xFFFFFFFFULL) {
+				*err = "field '" + names[i] + "' uses ANY and values up to " + std::to_string(std::max(mx, dflt)) +
+				       ": ANY needs every value below 4294967295";
+				return false;
+			}
+			uint8_t need = bits_for(std::max(mx, dflt) + (any ? 1 : 0));
 			uint8_t width = it ? it->width : std::max<uint8_t>(need, 1);
 			if (width < need) {
 				*err = "field '" + names[i] + "' does not fit in " + std::to_string(width) +
-				       " bits: the trace uses values up to " + std::to_string(std::max(mx, dflt));
+				       " bits: the trace uses values up to " + std::to_string(std::max(mx, dflt)) + (any ? " and ANY" : "");
 				return false;
 			}
 			FieldDesc f;
 			f.kind = FK_CUSTOM;
 			f.width = width;
+			f.flags = any ? FF_ANY_SENTINEL : 0;
 			f.op_mask = GOALX_OP_ALL;
 			f.dflt = dflt;
 			f.max_value = mx;
